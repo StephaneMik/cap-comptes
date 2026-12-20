@@ -73,6 +73,7 @@ function openDialog(html, cls = '') {
 }
 
 /* ================= Constantes ================= */
+const APP_VERSION = '4';
 const ACC_TYPES = { courant: 'Compte courant', epargne: 'Épargne', carte: 'Carte de crédit', especes: 'Espèces', autre: 'Autre' };
 const FREQS = { week: 'Hebdomadaire', '2week': 'Toutes les 2 semaines', month: 'Mensuelle', '2month': 'Tous les 2 mois', quarter: 'Trimestrielle', semester: 'Semestrielle', year: 'Annuelle' };
 const FREQ_MONTHS = { month: 1, '2month': 2, quarter: 3, semester: 6, year: 12 };
@@ -1246,6 +1247,7 @@ function importSection(sec, target, order, stats, frf, moneyName) {
 async function start() {
   await loadData();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  $('#app-version').textContent = APP_VERSION;
   $('#menu-btn').onclick = () => document.body.classList.toggle('nav-open');
   $('#scrim').onclick = () => document.body.classList.remove('nav-open');
   $('#add-account').onclick = () => { document.body.classList.remove('nav-open'); accountDialog(null); };

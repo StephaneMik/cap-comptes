@@ -240,3 +240,5 @@ table.list .acts button { margin-left: 4px; }
   .cat-item .acts { opacity: 1; flex-wrap: wrap; justify-content: flex-end; }
   .cat-item { flex-wrap: wrap; }
 }
+
+.app-version { font-size: 11px; color: var(--muted); padding: 18px 14px 0; }
