@@ -1,10 +1,18 @@
+@font-face { font-family: "Plex Sans"; src: url(fonts/plexsans.woff2) format("woff2"); font-weight: 100 700; font-display: swap; }
+@font-face { font-family: "Plex Mono"; src: url(fonts/plexmono-400.woff2) format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Plex Mono"; src: url(fonts/plexmono-500.woff2) format("woff2"); font-weight: 500 700; font-display: swap; }
+@font-face { font-family: "Bricolage"; src: url(fonts/bricolage.woff2) format("woff2"); font-weight: 200 800; font-display: swap; }
+/* Palette reprise de « Analyse Money » : fond gris-bleu, accent bleu canard, contrastes renforcés */
 :root {
-  --blue: #1f4e8c; --blue-d: #163a69; --blue-l: #e8f0fb; --blue-m: #c9daf2;
-  --bg: #f3f5f8; --card: #fff; --line: #dde3ea; --text: #1d2733; --muted: #66727f;
-  --red: #b3261e; --green: #1e7a3a; --amber: #8a5a00; --amber-l: #fff4d6;
-  --radius: 8px; --top: 48px; --side: 250px;
-  font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
-  font-size: 14px; color: var(--text);
+  --blue: #0a6c74; --blue-d: #064f55; --blue-l: #dfeeef; --blue-m: #a9d0d3;
+  --bg: #eef2f3; --card: #fbfcfc; --line: #c6d2d6; --text: #15232b; --muted: #46565e;
+  --red: #a8372a; --green: #1c6f45; --amber: #6b4a00; --amber-l: #f6e7c1;
+  --ink: #15232b;
+  --radius: 8px; --top: 50px; --side: 270px;
+  --f-display: "Bricolage", "Segoe UI", system-ui, sans-serif;
+  --f-mono: "Plex Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+  font-family: "Plex Sans", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+  font-size: 14.5px; color: var(--text);
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); }
@@ -252,3 +260,77 @@ table.list .acts button { margin-left: 4px; }
 .cd-subs div { display: flex; justify-content: space-between; gap: 10px; border-bottom: 1px dotted var(--line); padding: 2px 0; }
 tr.clickable { cursor: pointer; }
 tr.clickable:hover { background: var(--blue-l); }
+
+/* ================= Style Analyse Money (v9) ================= */
+h1, h2, h3, .brand, .big { font-family: var(--f-display); letter-spacing: -.01em; }
+.topbar { background: var(--ink); }
+.topbar .brand { font-size: 18px; }
+#sidebar { background: var(--card); border-right-color: var(--line); }
+.nav-link, .side-acc { color: var(--text); }
+.side-acc span:last-child, .acc-bal, .big, .num, .c-deb, .c-cre, .c-bal, .c-amt, .reg-bal b, .rec-nums b, .split-tot b,
+.due-row span:last-child, .cd-subs b, .grp-total, input[name=amount], .split-row input[data-f=amount] { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
+.side-section { color: var(--text); font-weight: 600; opacity: .75; display: flex; justify-content: space-between; gap: 8px; padding-right: 14px; }
+.side-section .grp-total { text-transform: none; letter-spacing: 0; font-weight: 500; }
+.card { background: var(--card); border-color: var(--line); }
+.card h3 { color: var(--ink); display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+.card h3 .grp-total { font-size: 14px; font-weight: 500; }
+button, .btn, input, select { border-color: #a9b8be; }
+.muted { color: var(--muted); }
+table.reg th, table.list th { color: var(--ink); background: #e2e9eb; }
+.side-tools { display: flex; gap: 6px; margin: 6px 14px; }
+.side-tools .side-add { margin: 0; flex: 1; }
+
+/* ---- Registre ---- */
+.reg-head h2 { font-size: 22px; }
+.reg-bal { font-size: 14px; color: var(--muted); gap: 6px 22px; margin-top: 6px; }
+.reg-bal b { font-size: 16px; font-weight: 500; }
+.reg-bal .main b { font-size: 19px; }
+table.reg { table-layout: fixed; }
+table.reg th { font-size: 13px; font-weight: 600; padding: 8px 8px; }
+table.reg td { padding: 7px 8px; border-bottom-color: #dfe6e8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+table.reg tbody tr:nth-child(even) { background: #f3f6f7; }
+table.reg .c-num { width: 92px; }
+table.reg .c-date { width: 98px; }
+table.reg .c-payee { width: 250px; }
+table.reg .c-st { width: 40px; }
+table.reg .c-cat { width: 230px; }
+table.reg .c-memo { width: auto; color: var(--muted); }
+table.reg .c-deb, table.reg .c-cre, table.reg .c-bal { width: 120px; }
+table.reg .c-amt { display: none; }
+table.reg .c-payee .memo { display: none; }
+.payee { font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+.payee.none { color: var(--muted); font-weight: 400; font-style: italic; }
+.payee.xfer { color: var(--blue-d); }
+@media (min-width: 1600px) {
+  table.reg .c-payee { width: 280px; }
+  table.reg .c-cat { width: 260px; }
+}
+
+/* ---- Organisation des comptes ---- */
+.org-list { display: flex; flex-direction: column; gap: 4px; max-height: 60vh; overflow-y: auto; }
+.org-grp { font-weight: 600; margin-top: 10px; color: var(--ink); }
+.org-row { display: grid; grid-template-columns: 22px 1fr 150px auto; gap: 8px; align-items: center; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+.org-row.dragging { opacity: .4; }
+.org-row.over { border-color: var(--blue); box-shadow: 0 -2px 0 var(--blue); }
+.org-row .grip { cursor: grab; color: var(--muted); text-align: center; user-select: none; }
+.org-row .arrows { display: flex; gap: 2px; }
+.org-row .arrows button { padding: 2px 8px; }
+
+/* ---- Bénéficiaires ---- */
+.payee-item { display: grid; grid-template-columns: 1fr 70px 110px auto; gap: 10px; align-items: center; padding: 7px 16px; border-top: 1px solid #e3e9eb; }
+.payee-item a { color: var(--text); text-decoration: none; font-weight: 500; }
+.payee-item a:hover { color: var(--blue); text-decoration: underline; }
+.payee-item .acts { display: flex; gap: 4px; }
+
+@media (max-width: 820px) {
+  table.reg { table-layout: auto; }
+  table.reg .c-memo { display: none; }
+  table.reg .c-payee .memo { display: block; }
+  table.reg td { white-space: normal; overflow: visible; }
+  .c-amt { display: block !important; }
+  .org-row { grid-template-columns: 1fr auto; }
+  .org-row .grip { display: none; }
+  .org-row select { grid-column: 1 / -1; }
+  .payee-item { grid-template-columns: 1fr auto; }
+  .payee-item .cnt, .payee-item .last { display: none; }
+}

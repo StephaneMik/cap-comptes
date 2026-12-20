@@ -73,7 +73,7 @@ function openDialog(html, cls = '') {
 }
 
 /* ================= Constantes ================= */
-const APP_VERSION = '8';
+const APP_VERSION = '9';
 const ACC_TYPES = { courant: 'Compte courant', epargne: 'Épargne', carte: 'Carte de crédit', especes: 'Espèces', autre: 'Autre' };
 const FREQS = { week: 'Hebdomadaire', '2week': 'Toutes les 2 semaines', month: 'Mensuelle', '2month': 'Tous les 2 mois', quarter: 'Trimestrielle', semester: 'Semestrielle', year: 'Annuelle' };
 const FREQ_MONTHS = { month: 1, '2month': 2, quarter: 3, semester: 6, year: 12 };
@@ -147,10 +147,26 @@ async function loadData() {
     await persist();
   }
   D.settings = D.settings || {};
+  D.accounts.forEach((a, i) => { if (!a.group) a.group = defaultGroup(a); if (a.order == null) a.order = i; });
   D.schedules = D.schedules || [];
 }
 
 const acc = id => D.accounts.find(a => a.id === id);
+const GROUPS = { courant: 'Comptes courants', epargne: 'Épargne' };
+function defaultGroup(a) {
+  return a.type === 'epargne' || /\b(livret|ldds|lep|pel|cel|per|parts?|epargne|assurance vie)\b/.test(normName(a.name)) ? 'epargne' : 'courant';
+}
+const sortedAccounts = () => [...D.accounts].sort((x, y) => (x.order ?? 0) - (y.order ?? 0));
+const nextOrder = () => D.accounts.reduce((m, a) => Math.max(m, a.order ?? 0), -1) + 1;
+/** Comptes ouverts classés : { courant: [...], epargne: [...], tiers: [...] } */
+function accountGroups(includeClosed) {
+  const g = { courant: [], epargne: [], tiers: [] };
+  for (const a of sortedAccounts()) {
+    if (a.closed && !includeClosed) continue;
+    g[a.excluded ? 'tiers' : (a.group === 'epargne' ? 'epargne' : 'courant')].push(a);
+  }
+  return g;
+}
 const cat = id => D.categories.find(c => c.id === id);
 const txn = id => D.transactions.find(t => t.id === id);
 const sched = id => D.schedules.find(s => s.id === id);
@@ -288,9 +304,10 @@ const dueSchedules = () => D.schedules.filter(s => s.active !== false && s.nextD
 function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
 function route() {
   const [v, id] = location.hash.replace(/^#\/?/, '').split('/');
-  UI.view = { compte: 'register', echeancier: 'schedules', categories: 'categories', categorie: 'catdetail', outils: 'tools' }[v] || 'home';
+  UI.view = { compte: 'register', echeancier: 'schedules', categories: 'categories', categorie: 'catdetail', beneficiaires: 'payees', beneficiaire: 'payeedetail', outils: 'tools' }[v] || 'home';
   UI.accountId = v === 'compte' ? id : null;
   UI.catId = v === 'categorie' ? id : null;
+  UI.payee = v === 'beneficiaire' ? decodeURIComponent(id || '') : null;
   if (UI.view === 'catdetail' && !cat(UI.catId)) UI.view = 'categories';
   if (UI.view === 'register' && !acc(UI.accountId)) UI.view = 'home';
   if (UI.rec && UI.rec.accountId !== UI.accountId) UI.rec = null;
@@ -307,9 +324,11 @@ function render() {
   else if (UI.view === 'schedules') viewSchedules(m);
   else if (UI.view === 'categories') viewCategories(m);
   else if (UI.view === 'catdetail') viewCatDetail(m, cat(UI.catId));
+  else if (UI.view === 'payees') viewPayees(m);
+  else if (UI.view === 'payeedetail') viewPayeeDetail(m, UI.payee);
   else if (UI.view === 'tools') viewTools(m);
   else viewHome(m);
-  $('#top-title').textContent = UI.view === 'register' ? acc(UI.accountId).name : { home: 'Accueil', schedules: 'Échéancier', categories: 'Catégories', catdetail: 'Catégorie', tools: 'Import et sauvegarde' }[UI.view];
+  $('#top-title').textContent = UI.view === 'register' ? acc(UI.accountId).name : { home: 'Accueil', schedules: 'Échéancier', categories: 'Catégories', catdetail: 'Catégorie', payees: 'Bénéficiaires', payeedetail: 'Bénéficiaire', tools: 'Import et sauvegarde' }[UI.view];
 }
 
 function refreshLists() {
@@ -321,16 +340,15 @@ function refreshLists() {
 }
 
 function renderSidebar() {
-  const open = D.accounts.filter(a => !a.closed);
   const due = dueSchedules().length;
   const link = a => {
     const s = accountStats(a);
-    return `<a href="#/compte/${a.id}" class="side-acc ${UI.accountId === a.id ? 'active' : ''}"><span>${esc(a.name)}</span><span class="${s.cur < 0 ? 'neg' : ''}">${money(s.cur)}</span></a>`;
+    return `<a href="#/compte/${a.id}" class="side-acc ${UI.accountId === a.id ? 'active' : ''}" title="${esc(a.name)}"><span>${esc(a.name)}</span><span class="${s.fin < 0 ? 'neg' : ''}">${money(s.fin)}</span></a>`;
   };
-  const mine = open.filter(a => !a.excluded), others = open.filter(a => a.excluded);
-  $('#acc-list').innerHTML = (mine.map(link).join('') || '<p class="muted small pad">Aucun compte</p>') +
-    (others.length ? '<div class="side-section">Comptes de tiers</div>' + others.map(link).join('') : '');
-  $$('#sidebar [data-view]').forEach(el => el.classList.toggle('active', el.dataset.view === (UI.view === 'catdetail' ? 'categories' : UI.view)));
+  const g = accountGroups();
+  const sec = (title, list) => list.length ? `<div class="side-section"><span>${title}</span><span class="grp-total">${money(list.reduce((t, a) => t + accountStats(a).fin, 0))}</span></div>` + list.map(link).join('') : '';
+  $('#acc-list').innerHTML = (sec(GROUPS.courant, g.courant) + sec(GROUPS.epargne, g.epargne) + sec('Comptes de tiers', g.tiers)) || '<p class="muted small pad">Aucun compte</p>';
+  $$('#sidebar [data-view]').forEach(el => el.classList.toggle('active', el.dataset.view === ({ catdetail: 'categories', payeedetail: 'payees' }[UI.view] || UI.view)));
   $('#due-badge').textContent = due || '';
   $('#due-badge').hidden = !due;
 }
@@ -338,25 +356,20 @@ function renderSidebar() {
 /* ================= Accueil ================= */
 function viewHome(m) {
   const due = dueSchedules();
-  const groups = {};
-  for (const a of D.accounts) {
-    if (a.closed && !UI.showClosed) continue;
-    const g = a.excluded ? 'tiers' : a.type;
-    (groups[g] = groups[g] || []).push(a);
-  }
-  let total = 0;
-  const groupHtml = [...Object.keys(ACC_TYPES), 'tiers'].filter(k => groups[k]).map(k => {
+  const groups = accountGroups(UI.showClosed);
+  let total = 0, totalCur = 0;
+  const groupHtml = ['courant', 'epargne', 'tiers'].filter(k => groups[k].length).map(k => {
+    let sub = 0;
     const rows = groups[k].map(a => {
       const s = accountStats(a);
-      if (!a.closed && !a.excluded) total += s.cur;
+      if (!a.closed) { sub += s.fin; if (!a.excluded) { total += s.fin; totalCur += s.cur; } }
       return `<a class="acc-row ${a.closed ? 'closed' : ''}" href="#/compte/${a.id}">
         <span class="acc-name">${esc(a.name)}${a.closed ? ' <span class="tag">clos</span>' : ''}</span>
-        <span class="acc-bal ${s.cur < 0 ? 'neg' : ''}">${money(s.cur)}</span>
-        <span class="acc-fin muted small">${s.fin !== s.cur ? 'À venir : ' + money(s.fin) : ''}</span></a>`;
+        <span class="acc-bal ${s.fin < 0 ? 'neg' : ''}">${money(s.fin)}</span>
+        <span class="acc-fin muted small">${s.fin !== s.cur ? 'Solde à date : ' + money(s.cur) : ''}</span></a>`;
     }).join('');
-    return k === 'tiers'
-      ? `<div class="card"><h3>Comptes de tiers <span class="muted small">(non comptés dans le total)</span></h3>${rows}</div>`
-      : `<div class="card"><h3>${ACC_TYPES[k]}</h3>${rows}</div>`;
+    const title = k === 'tiers' ? 'Comptes de tiers <span class="muted small">(non comptés dans le total)</span>' : GROUPS[k];
+    return `<div class="card"><h3><span>${title}</span><span class="grp-total ${sub < 0 ? 'neg' : ''}">${money(sub)}</span></h3>${rows}</div>`;
   }).join('');
   const lb = D.settings.lastBackup;
   const backupOld = D.transactions.length && (!lb || (Date.now() - new Date(lb)) > 14 * 864e5);
@@ -365,8 +378,9 @@ function viewHome(m) {
     ${due.length ? `<div class="card due"><h3>Opérations périodiques à saisir (${due.length})</h3>
       ${due.slice(0, 8).map(s => `<div class="due-row"><span>${frDate(s.nextDate)}</span><span>${esc(s.payee || txnCatLabel(s))}</span><span class="${s.amount < 0 ? 'neg' : 'pos'}">${money(s.amount)}</span></div>`).join('')}
       <a class="btn" href="#/echeancier">Ouvrir l’échéancier</a></div>` : ''}
-    <div class="home-head"><div><div class="muted small">Total des comptes ouverts</div><div class="big ${total < 0 ? 'neg' : ''}">${money(total)}</div></div>
-      <div class="row-btns"><button data-act="new-acc" class="primary">+ Nouveau compte</button></div></div>
+    <div class="home-head"><div><div class="muted small">Total des comptes ouverts (avec les opérations à venir)</div><div class="big ${total < 0 ? 'neg' : ''}">${money(total)}</div>
+      ${total !== totalCur ? `<div class="muted small">Solde à date : ${money(totalCur)}</div>` : ''}</div>
+      <div class="row-btns"><button data-act="org">Organiser les comptes</button><button data-act="new-acc" class="primary">+ Nouveau compte</button></div></div>
     ${groupHtml || `<div class="card empty"><h3>Bienvenue dans Cap Comptes</h3><p>Pour commencer, crée un compte ou importe tes comptes depuis Money (fichiers QIF).</p>
       <div class="row-btns"><button data-act="new-acc" class="primary">Créer un compte</button><a class="btn" href="#/outils">Importer depuis Money</a></div></div>`}
     ${D.accounts.some(a => a.closed) ? `<label class="small muted"><input type="checkbox" id="show-closed" ${UI.showClosed ? 'checked' : ''}> Afficher les comptes clos</label>` : ''}
@@ -375,6 +389,7 @@ function viewHome(m) {
     const b = e.target.closest('[data-act]');
     if (!b) return;
     if (b.dataset.act === 'new-acc') accountDialog(null);
+    if (b.dataset.act === 'org') organizeDialog();
     if (b.dataset.act === 'backup') exportBackup();
   };
   const sc = $('#show-closed');
@@ -389,6 +404,7 @@ function accountDialog(a) {
     <h3>${isNew ? 'Nouveau compte' : 'Modifier le compte'}</h3>
     <label>Nom<input name="name" required value="${esc(a ? a.name : '')}"></label>
     <label>Type<select name="type">${Object.entries(ACC_TYPES).map(([k, v]) => `<option value="${k}" ${a && a.type === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+    <label>Groupe dans la liste<select name="group">${Object.entries(GROUPS).map(([k, v]) => `<option value="${k}" ${a && a.group === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
     <label>Solde initial<input name="opening" inputmode="decimal" value="${a ? amtInput(a.opening || 0) : '0,00'}"></label>
     <label>Date du solde initial<input type="date" name="openingDate" value="${a && a.openingDate || todayISO()}"></label>
     <label class="check"><input type="checkbox" name="excluded" ${a && a.excluded ? 'checked' : ''}> Compte d’un tiers (ex. compte d’un enfant) : ne pas l’inclure dans mon total</label>
@@ -409,7 +425,8 @@ function accountDialog(a) {
     const opening = parseAmount(f.opening.value);
     if (opening === null) { alert('Solde initial invalide.'); return; }
     const target = a || { id: uid() };
-    Object.assign(target, { name, type: f.type.value, opening, openingDate: f.openingDate.value || null, closed: f.closed ? f.closed.checked : false, excluded: f.excluded.checked });
+    if (isNew) target.order = nextOrder();
+    Object.assign(target, { name, type: f.type.value, group: f.group.value, opening, openingDate: f.openingDate.value || null, closed: f.closed ? f.closed.checked : false, excluded: f.excluded.checked });
     if (isNew) D.accounts.push(target);
     persist(); d.close();
     if (isNew) go('#/compte/' + target.id); else render();
@@ -432,6 +449,167 @@ function accountDialog(a) {
     D.schedules = D.schedules.filter(s => !(s.transfer && s.transfer.accountId === a.id));
     D.schedules = D.schedules.filter(s => s.accountId !== a.id);
     persist(); d.close(); go('#/');
+  };
+}
+
+/* ---- Organiser les comptes : ordre et groupe ---- */
+function organizeDialog() {
+  const list = sortedAccounts().filter(a => !a.closed);
+  const d = openDialog(`<div class="dlg-form"><h3>Organiser les comptes</h3>
+    <p class="muted small">Fais glisser un compte (ou utilise les flèches) pour changer sa place, et choisis son groupe. Les comptes clos n’apparaissent pas ici.</p>
+    <div class="org-list"></div>
+    <div class="dlg-actions"><span class="spacer"></span><button type="button" data-close>Annuler</button><button type="button" class="primary" data-o="ok">Enregistrer</button></div></div>`, 'wide');
+  const box = $('.org-list', d);
+  const groupOf = a => a.excluded ? 'tiers' : (a._g || a.group);
+  const draw = () => {
+    let html = '';
+    for (const [k, title] of [['courant', GROUPS.courant], ['epargne', GROUPS.epargne], ['tiers', 'Comptes de tiers']]) {
+      const rows = list.filter(a => groupOf(a) === k);
+      if (!rows.length) continue;
+      html += `<div class="org-grp">${title}</div>` + rows.map(a => `<div class="org-row" draggable="true" data-id="${a.id}">
+        <span class="grip" title="Faire glisser">⠿</span><span>${esc(a.name)}</span>
+        ${a.excluded ? '<span class="muted small">compte de tiers</span>' : `<select data-o="grp">${Object.entries(GROUPS).map(([gk, gv]) => `<option value="${gk}" ${groupOf(a) === gk ? 'selected' : ''}>${gv}</option>`).join('')}</select>`}
+        <span class="arrows"><button type="button" data-o="up" title="Monter">↑</button><button type="button" data-o="down" title="Descendre">↓</button></span></div>`).join('');
+    }
+    box.innerHTML = html;
+  };
+  const move = (id, dir) => {
+    const a = list.find(x => x.id === id), same = list.filter(x => groupOf(x) === groupOf(a));
+    const j = same.indexOf(a) + dir;
+    if (j < 0 || j >= same.length) return;
+    const i1 = list.indexOf(a), i2 = list.indexOf(same[j]);
+    [list[i1], list[i2]] = [list[i2], list[i1]];
+    draw();
+  };
+  d.addEventListener('click', e => {
+    const b = e.target.closest('[data-o]');
+    if (!b) return;
+    if (b.dataset.o === 'up' || b.dataset.o === 'down') move(b.closest('.org-row').dataset.id, b.dataset.o === 'up' ? -1 : 1);
+    if (b.dataset.o === 'ok') {
+      list.forEach((a, i) => { a.order = i; if (a._g) { a.group = a._g; } delete a._g; });
+      // les comptes clos gardent leur place après les autres
+      D.accounts.filter(a => a.closed).forEach((a, i) => { a.order = list.length + i; });
+      persist(); d.close(); render(); toast('Ordre des comptes enregistré.');
+    }
+  });
+  d.addEventListener('close', () => list.forEach(a => delete a._g));
+  box.addEventListener('change', e => {
+    if (e.target.dataset.o !== 'grp') return;
+    const a = list.find(x => x.id === e.target.closest('.org-row').dataset.id);
+    a._g = e.target.value;
+    // placé à la fin de son nouveau groupe
+    list.splice(list.indexOf(a), 1); list.push(a);
+    draw();
+  });
+  let dragId = null;
+  box.addEventListener('dragstart', e => { const r = e.target.closest('.org-row'); if (!r) return; dragId = r.dataset.id; r.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; });
+  box.addEventListener('dragend', () => { dragId = null; $$('.org-row', box).forEach(r => r.classList.remove('dragging', 'over')); });
+  box.addEventListener('dragover', e => { const r = e.target.closest('.org-row'); if (!r || !dragId) return; e.preventDefault(); $$('.org-row.over', box).forEach(x => x.classList.remove('over')); r.classList.add('over'); });
+  box.addEventListener('drop', e => {
+    const r = e.target.closest('.org-row');
+    if (!r || !dragId || r.dataset.id === dragId) return;
+    e.preventDefault();
+    const a = list.find(x => x.id === dragId), target = list.find(x => x.id === r.dataset.id);
+    if (!a.excluded && !target.excluded && groupOf(target) !== groupOf(a)) a._g = groupOf(target);
+    if (a.excluded !== target.excluded) return;
+    list.splice(list.indexOf(a), 1);
+    list.splice(list.indexOf(target), 0, a);
+    draw();
+  });
+  draw();
+}
+
+/* ================= Bénéficiaires ================= */
+function payeeStats() {
+  const m = new Map();
+  for (const t of D.transactions) {
+    if (!t.payee || (t.transfer && t.transfer.split)) continue;
+    const e = m.get(t.payee) || { name: t.payee, n: 0, last: '' };
+    e.n++; if (t.date > e.last) e.last = t.date;
+    m.set(t.payee, e);
+  }
+  return [...m.values()].sort((a, b) => a.name.localeCompare(b.name, 'fr', { sensitivity: 'base' }));
+}
+
+function renamePayee(oldName, newName) {
+  let n = 0;
+  for (const t of D.transactions) if (t.payee === oldName) { t.payee = newName; n++; }
+  for (const s of D.schedules) if (s.payee === oldName) s.payee = newName;
+  return n;
+}
+
+function viewPayees(m) {
+  const list = payeeStats();
+  // Repère les doublons probables : même nom à la casse, aux accents, aux espaces ou à un « s » final près
+  const key = n => normName(n).replace(/s$/, '');
+  const groups = {};
+  list.forEach(p => { (groups[key(p.name)] = groups[key(p.name)] || []).push(p.name); });
+  m.innerHTML = `<div class="page">
+    <div class="home-head"><div><h2>Bénéficiaires</h2><p class="muted small">${list.length} bénéficiaires. Renommer un bénéficiaire avec le nom d’un autre les fusionne. <span class="tag warn">doublon ?</span> signale des noms presque identiques.</p></div>
+      <label class="check small"><input type="checkbox" id="pay-dup" ${UI.payDup ? 'checked' : ''}> Afficher seulement les doublons probables</label></div>
+    <div class="cat-search"><input type="search" id="pay-search" placeholder="Rechercher un bénéficiaire…" value="${esc(UI.paySearch || '')}"></div>
+    <div class="card cat-list" id="pay-list"></div></div>`;
+  const draw = () => {
+    const q = normName(UI.paySearch || '');
+    const shown = list.filter(p => (!q || normName(p.name).includes(q)) && (!UI.payDup || groups[key(p.name)].length > 1));
+    $('#pay-list').innerHTML = shown.slice(0, 1500).map(p => `<div class="payee-item" data-name="${esc(p.name)}">
+      <span><a href="#/beneficiaire/${encodeURIComponent(p.name)}">${esc(p.name)}</a>${groups[key(p.name)].length > 1 ? ' <span class="tag warn">doublon ?</span>' : ''}</span>
+      <span class="muted small cnt">${p.n} op.</span><span class="muted small last">${frDate(p.last)}</span>
+      <span class="acts"><button class="small-btn" data-a="ren">Renommer / fusionner</button></span></div>`).join('') +
+      (shown.length > 1500 ? '<p class="muted small pad">Affine la recherche pour voir les autres.</p>' : '') +
+      (!shown.length ? '<p class="muted small pad">Aucun bénéficiaire ne correspond.</p>' : '');
+  };
+  const ps = $('#pay-search');
+  ps.oninput = () => { UI.paySearch = ps.value; draw(); };
+  $('#pay-dup').onchange = e => { UI.payDup = e.target.checked; draw(); };
+  m.onclick = e => {
+    const b = e.target.closest('[data-a=ren]');
+    if (!b) return;
+    payeeRenameDialog(b.closest('[data-name]').dataset.name);
+  };
+  draw();
+  if (!matchMedia('(max-width: 820px)').matches) ps.focus();
+}
+
+function payeeRenameDialog(name) {
+  const others = payeeStats().filter(p => p.name !== name);
+  const d = openDialog(`<form method="dialog" class="dlg-form"><h3>Renommer « ${esc(name)} »</h3>
+    <label>Nouveau nom<input name="n" list="dl-payees" value="${esc(name)}" required></label>
+    <p class="muted small">Si tu choisis le nom d’un bénéficiaire existant, les deux seront fusionnés.</p>
+    <div class="dlg-actions"><span class="spacer"></span><button type="button" data-close>Annuler</button><button class="primary">Enregistrer</button></div></form>`);
+  const f = $('form', d);
+  f.n.select();
+  f.onsubmit = e => {
+    e.preventDefault();
+    const nn = f.n.value.trim();
+    if (!nn || nn === name) { d.close(); return; }
+    const exist = others.find(p => p.name === nn) || others.find(p => normName(p.name) === normName(nn));
+    const target = exist ? exist.name : nn;
+    if (exist && !confirm(`« ${target} » existe déjà (${exist.n} opérations). Fusionner « ${name} » avec « ${target} » ?`)) return;
+    const n = renamePayee(name, target);
+    persist(); d.close(); refreshLists();
+    toast(`${n} opération(s) mise(s) à jour.`);
+    if (UI.view === 'payeedetail') go('#/beneficiaire/' + encodeURIComponent(target)); else render();
+  };
+}
+
+function viewPayeeDetail(m, name) {
+  const lines = D.transactions.filter(t => t.payee === name && !(t.transfer && t.transfer.split)).sort((a, b) => byDate(b, a));
+  const total = lines.reduce((s, t) => s + t.amount, 0);
+  m.innerHTML = `<div class="page">
+    <div class="home-head"><div><a href="#/beneficiaires" class="small">← Tous les bénéficiaires</a><h2>${esc(name)}</h2></div>
+      <div class="row-btns"><button data-a="ren">Renommer / fusionner</button></div></div>
+    <div class="card cd-sum"><div><div class="muted small">${lines.length} opération(s)</div><div class="big ${total < 0 ? 'neg' : 'pos'}">${money(total)}</div></div></div>
+    <div class="card table-card"><table class="list"><thead><tr><th>Date</th><th>Compte</th><th>Catégorie</th><th>Note</th><th class="num">Montant</th></tr></thead><tbody id="pd-body">
+    ${lines.slice(0, 3000).map(t => `<tr data-id="${t.id}" class="clickable"><td data-l="Date">${frDate(t.date)}</td><td data-l="Compte">${esc((acc(t.accountId) || {}).name || '?')}</td>
+      <td data-l="Catégorie">${esc(txnCatLabel(t))}</td><td data-l="Note">${esc(t.memo)}</td><td data-l="Montant" class="num ${t.amount < 0 ? 'neg' : 'pos'}">${money(t.amount)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucune opération.</td></tr>'}
+    </tbody></table></div></div>`;
+  m.onclick = e => {
+    if (e.target.closest('[data-a=ren]')) { payeeRenameDialog(name); return; }
+    const tr = e.target.closest('tr[data-id]');
+    if (!tr) return;
+    const t = txn(tr.dataset.id);
+    UI.pendingEdit = t.id; UI.period = 'all'; UI.search = ''; go('#/compte/' + t.accountId);
   };
 }
 
@@ -463,7 +641,7 @@ function viewRegister(m, a) {
     <div class="rec-bar" id="rec-bar" hidden></div>
     <div class="notice" id="due-bar" hidden></div>
     <div class="reg-wrap" id="reg-wrap">
-      <table class="reg"><thead><tr><th class="c-date">Date</th><th class="c-num">N°</th><th class="c-payee">Bénéficiaire</th><th class="c-cat">Catégorie</th><th class="c-st" title="Pointage">P</th><th class="c-deb">Débit</th><th class="c-cre">Crédit</th><th class="c-bal">Solde</th></tr></thead>
+      <table class="reg"><thead><tr><th class="c-num">N°</th><th class="c-date">Date</th><th class="c-payee">Bénéficiaire</th><th class="c-st" title="Pointage / rapprochement">P</th><th class="c-cat">Catégorie</th><th class="c-memo">Note</th><th class="c-deb">Débit</th><th class="c-cre">Crédit</th><th class="c-bal">Solde</th><th class="c-amt"></th></tr></thead>
       <tbody id="reg-body"></tbody></table>
       <div class="reg-empty muted" id="reg-empty" hidden></div>
     </div>
@@ -512,6 +690,13 @@ function viewRegister(m, a) {
   }
 }
 
+/** Bénéficiaire affiché : jamais de blanc. */
+function payeeHTML(t) {
+  if (t.payee) return `<div class="payee">${esc(t.payee)}</div>`;
+  if (t.transfer) return '<div class="payee xfer">Virement interne</div>';
+  return '<div class="payee none">(sans bénéficiaire)</div>';
+}
+
 function openEntryMobile() { $('#entry').classList.add('open'); document.body.classList.add('entry-open'); }
 function closeEntryMobile() { const e = $('#entry'); if (e) e.classList.remove('open'); document.body.classList.remove('entry-open'); }
 
@@ -549,11 +734,12 @@ function refreshRegister(toBottom) {
     const cls = [t.date > td ? 'future' : '', REG.selected === t.id ? 'sel' : '', rec && t.date > rec.date ? 'after' : ''].join(' ');
     const stTxt = t.status === 'R' ? 'R' : t.status === 'c' ? '✓' : '';
     return `<tr data-id="${t.id}" class="${cls}">
+      <td class="c-num" title="${esc(t.num)}">${esc(t.num)}</td>
       <td class="c-date">${frDate(t.date)}</td>
-      <td class="c-num">${esc(t.num)}</td>
-      <td class="c-payee"><div class="payee">${esc(t.payee) || '<span class="muted">—</span>'}</div>${t.memo ? `<div class="memo">${esc(t.memo)}</div>` : ''}</td>
-      <td class="c-cat">${esc(txnCatLabel(t))}</td>
+      <td class="c-payee" title="${esc(t.payee)}">${payeeHTML(t)}${t.memo ? `<div class="memo">${esc(t.memo)}</div>` : ''}</td>
       <td class="c-st"><button type="button" class="st st-${t.status || 'n'}" data-act="status" title="Pointer / dépointer">${stTxt}</button></td>
+      <td class="c-cat" title="${esc(txnCatLabel(t))}">${esc(txnCatLabel(t))}</td>
+      <td class="c-memo" title="${esc(t.memo)}">${esc(t.memo)}</td>
       <td class="c-deb">${t.amount < 0 ? amt(-t.amount) : ''}</td>
       <td class="c-cre">${t.amount > 0 ? amt(t.amount) : ''}</td>
       <td class="c-bal ${bal < 0 ? 'neg' : ''}">${amt(bal)}</td>
@@ -564,9 +750,9 @@ function refreshRegister(toBottom) {
   empty.hidden = shown.length > 0;
   empty.textContent = rows.length ? 'Aucune opération pour cette période ou cette recherche.' : 'Aucune opération. Saisis ta première opération ci-dessous.';
   const s = accountStats(a);
-  $('#reg-bal').innerHTML = `<span>Solde actuel <b class="${s.cur < 0 ? 'neg' : ''}">${money(s.cur)}</b></span>
-    <span>Pointé <b>${money(s.cleared)}</b></span><span>Rapproché <b>${money(s.rec)}</b></span>
-    ${s.fin !== s.cur ? `<span>Avec opérations à venir <b class="${s.fin < 0 ? 'neg' : ''}">${money(s.fin)}</b></span>` : ''}`;
+  $('#reg-bal').innerHTML = `<span class="main">Solde final <b class="${s.fin < 0 ? 'neg' : ''}">${money(s.fin)}</b></span>
+    ${s.fin !== s.cur ? `<span class="main">Solde à date <b class="${s.cur < 0 ? 'neg' : ''}">${money(s.cur)}</b></span>` : ''}
+    <span>Pointé <b>${money(s.cleared)}</b></span><span>Rapproché <b>${money(s.rec)}</b></span>`;
   const due = dueSchedules().filter(x => x.accountId === a.id || (x.transfer && x.transfer.accountId === a.id));
   const db = $('#due-bar');
   db.hidden = !due.length || !!rec;
@@ -1292,7 +1478,7 @@ async function prepareImport(files) {
       if (g('target') === 'new') {
         const name = g('name').trim() || it.name;
         target = accByName(name);
-        if (!target) { target = { id: uid(), name, type: g('type'), opening: 0, openingDate: null, closed: false, excluded: chk('excl') }; D.accounts.push(target); stats.newAccounts.push(name); }
+        if (!target) { target = { id: uid(), name, type: g('type'), opening: 0, openingDate: null, closed: false, excluded: chk('excl'), order: nextOrder() }; target.group = defaultGroup(target); D.accounts.push(target); stats.newAccounts.push(name); }
         else if (chk('excl')) target.excluded = true;
       } else target = acc(g('target'));
       if (it.moneyName && normName(it.moneyName) !== normName(target.name)) target.qifName = it.moneyName;
@@ -1358,7 +1544,7 @@ function importSection(sec, target, order, stats, frf, moneyName) {
       const nm = xm[1].trim();
       if (!selfRef) {
         xAcc = accByName(nm);
-        if (!xAcc) { xAcc = { id: uid(), name: nm, type: 'courant', opening: 0, openingDate: null, closed: false }; D.accounts.push(xAcc); stats.newAccounts.push(nm); stats.placeholders.push(nm); }
+        if (!xAcc) { xAcc = { id: uid(), name: nm, type: 'courant', opening: 0, openingDate: null, closed: false, order: nextOrder() }; xAcc.group = defaultGroup(xAcc); D.accounts.push(xAcc); stats.newAccounts.push(nm); stats.placeholders.push(nm); }
       }
     }
     // Compte en francs : Money enregistre les virements vers un compte en euros directement en euros
@@ -1382,7 +1568,7 @@ function importSection(sec, target, order, stats, frf, moneyName) {
         const rawS = parseAmount(s.amount) || 0;
         if (sx && ![target.name, target.qifName, moneyName].some(n => n && baseName(n) === baseName(sx[1]))) {
           let xa = accByName(sx[1]);
-          if (!xa) { xa = { id: uid(), name: sx[1].trim(), type: 'courant', opening: 0, openingDate: null, closed: false }; D.accounts.push(xa); stats.newAccounts.push(xa.name); stats.placeholders.push(xa.name); }
+          if (!xa) { xa = { id: uid(), name: sx[1].trim(), type: 'courant', opening: 0, openingDate: null, closed: false, order: nextOrder() }; xa.group = defaultGroup(xa); D.accounts.push(xa); stats.newAccounts.push(xa.name); stats.placeholders.push(xa.name); }
           const sp = { cat: null, xfer: xa.id, memo: s.memo || '', amount: frf && !xa.frf ? rawS : conv(rawS) };
           // L'autre compte, importé avant, a déjà créé sa contrepartie ici : on la reprend au lieu de la doubler
           const stray = takeXfer(date, sp.amount, xa.id);
@@ -1416,6 +1602,7 @@ async function start() {
   $('#menu-btn').onclick = () => document.body.classList.toggle('nav-open');
   $('#scrim').onclick = () => document.body.classList.remove('nav-open');
   $('#add-account').onclick = () => { document.body.classList.remove('nav-open'); accountDialog(null); };
+  $('#org-accounts').onclick = () => { document.body.classList.remove('nav-open'); organizeDialog(); };
   window.addEventListener('hashchange', route);
   route();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
