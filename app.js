@@ -73,7 +73,7 @@ function openDialog(html, cls = '') {
 }
 
 /* ================= Constantes ================= */
-const APP_VERSION = '4';
+const APP_VERSION = '5';
 const ACC_TYPES = { courant: 'Compte courant', epargne: 'Épargne', carte: 'Carte de crédit', especes: 'Espèces', autre: 'Autre' };
 const FREQS = { week: 'Hebdomadaire', '2week': 'Toutes les 2 semaines', month: 'Mensuelle', '2month': 'Tous les 2 mois', quarter: 'Trimestrielle', semester: 'Semestrielle', year: 'Annuelle' };
 const FREQ_MONTHS = { month: 1, '2month': 2, quarter: 3, semester: 6, year: 12 };
@@ -155,7 +155,12 @@ const cat = id => D.categories.find(c => c.id === id);
 const txn = id => D.transactions.find(t => t.id === id);
 const sched = id => D.schedules.find(s => s.id === id);
 const normName = n => String(n || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
-const accByName = n => D.accounts.find(a => normName(a.name) === normName(n)) || D.accounts.find(a => a.qifName && normName(a.qifName) === normName(n));
+// Money ajoute parfois le type du compte entre parenthèses : « PARTS BPVF (Caisse) »
+const MONEY_SUFFIX = /\s*\((caisse|liquidites|especes|actif|passif|carte de credit|bancaire|epargne|placement)\)\s*$/;
+const baseName = n => normName(n).replace(MONEY_SUFFIX, '');
+const stripMoneySuffix = n => String(n || '').replace(/\s*\((caisse|liquidit[ée]s|esp[èe]ces|actif|passif|carte de cr[ée]dit|bancaire|[ée]pargne|placement)\)\s*$/i, '').trim();
+const accByName = n => D.accounts.find(a => normName(a.name) === normName(n)) || D.accounts.find(a => a.qifName && normName(a.qifName) === normName(n))
+  || D.accounts.find(a => baseName(a.name) === baseName(n) || (a.qifName && baseName(a.qifName) === baseName(n)));
 
 function catPath(id) {
   const c = cat(id);
@@ -1109,7 +1114,7 @@ async function prepareImport(files) {
   // Ce n'en est pas un si ce nom est celui d'un autre fichier de l'import (vrai virement).
   items.forEach(it => {
     const unique = it.cand && !items.some(o => o !== it && normName(o.cand) === normName(it.cand));
-    if (it.cand && (OPENING_RE.test(it.payee0) || !it.payee0 || unique)) { it.moneyName = it.cand; it.name = it.cand; }
+    if (it.cand && (OPENING_RE.test(it.payee0) || !it.payee0 || unique)) { it.moneyName = it.cand; it.name = stripMoneySuffix(it.cand); }
   });
   const box = $('#qif-preview');
   if (!items.length) { box.innerHTML = '<p class="notice warn">Aucune opération trouvée dans ce fichier.</p>'; return; }
@@ -1188,7 +1193,7 @@ function importSection(sec, target, order, stats, frf, moneyName) {
     if (!date || amount === null) { stats.errors++; continue; }
     const L = (r.cat || '').trim();
     const xm = /^\[(.*)\]$/.exec(L);
-    const selfRef = xm && [target.name, target.qifName, moneyName].some(n => n && normName(n) === normName(xm[1]));
+    const selfRef = xm && [target.name, target.qifName, moneyName].some(n => n && baseName(n) === baseName(xm[1]));
     if (first && (OPENING_RE.test(r.payee || '') || selfRef)) {
       first = false;
       if (!target.opening) { target.opening = amount; target.openingDate = date; }
