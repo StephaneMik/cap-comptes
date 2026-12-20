@@ -73,7 +73,7 @@ function openDialog(html, cls = '') {
 }
 
 /* ================= Constantes ================= */
-const APP_VERSION = '9';
+const APP_VERSION = '10';
 const ACC_TYPES = { courant: 'Compte courant', epargne: 'Épargne', carte: 'Carte de crédit', especes: 'Espèces', autre: 'Autre' };
 const FREQS = { week: 'Hebdomadaire', '2week': 'Toutes les 2 semaines', month: 'Mensuelle', '2month': 'Tous les 2 mois', quarter: 'Trimestrielle', semester: 'Semestrielle', year: 'Annuelle' };
 const FREQ_MONTHS = { month: 1, '2month': 2, quarter: 3, semester: 6, year: 12 };
@@ -304,13 +304,16 @@ const dueSchedules = () => D.schedules.filter(s => s.active !== false && s.nextD
 function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
 function route() {
   const [v, id] = location.hash.replace(/^#\/?/, '').split('/');
-  UI.view = { compte: 'register', echeancier: 'schedules', categories: 'categories', categorie: 'catdetail', beneficiaires: 'payees', beneficiaire: 'payeedetail', outils: 'tools' }[v] || 'home';
+  UI.view = { compte: 'register', echeancier: 'schedules', categories: 'categories', categorie: 'catdetail', beneficiaires: 'payees', beneficiaire: 'payeedetail', outils: 'tools', recherche: 'search' }[v] || 'home';
   UI.accountId = v === 'compte' ? id : null;
   UI.catId = v === 'categorie' ? id : null;
   UI.payee = v === 'beneficiaire' ? decodeURIComponent(id || '') : null;
   if (UI.view === 'catdetail' && !cat(UI.catId)) UI.view = 'categories';
   if (UI.view === 'register' && !acc(UI.accountId)) UI.view = 'home';
   if (UI.rec && UI.rec.accountId !== UI.accountId) UI.rec = null;
+  // « Vue précédente » : proposée seulement quand on arrive d'une autre page de l'application
+  UI.canBack = !!UI.prevHash && UI.prevHash !== location.hash;
+  closeCtxMenu();
   document.body.classList.remove('nav-open');
   render();
 }
@@ -327,8 +330,9 @@ function render() {
   else if (UI.view === 'payees') viewPayees(m);
   else if (UI.view === 'payeedetail') viewPayeeDetail(m, UI.payee);
   else if (UI.view === 'tools') viewTools(m);
+  else if (UI.view === 'search') viewSearch(m);
   else viewHome(m);
-  $('#top-title').textContent = UI.view === 'register' ? acc(UI.accountId).name : { home: 'Accueil', schedules: 'Échéancier', categories: 'Catégories', catdetail: 'Catégorie', payees: 'Bénéficiaires', payeedetail: 'Bénéficiaire', tools: 'Import et sauvegarde' }[UI.view];
+  $('#top-title').textContent = UI.view === 'register' ? acc(UI.accountId).name : { home: 'Accueil', schedules: 'Échéancier', categories: 'Catégories', catdetail: 'Catégorie', payees: 'Bénéficiaires', payeedetail: 'Bénéficiaire', tools: 'Import et sauvegarde', search: 'Recherche' }[UI.view];
 }
 
 function refreshLists() {
@@ -346,7 +350,12 @@ function renderSidebar() {
     return `<a href="#/compte/${a.id}" class="side-acc ${UI.accountId === a.id ? 'active' : ''}" title="${esc(a.name)}"><span>${esc(a.name)}</span><span class="${s.fin < 0 ? 'neg' : ''}">${money(s.fin)}</span></a>`;
   };
   const g = accountGroups();
-  const sec = (title, list) => list.length ? `<div class="side-section"><span>${title}</span><span class="grp-total">${money(list.reduce((t, a) => t + accountStats(a).fin, 0))}</span></div>` + list.map(link).join('') : '';
+  const sec = (title, list) => {
+    if (!list.length) return '';
+    const tot = list.reduce((t, a) => t + accountStats(a).fin, 0);
+    return `<div class="side-block"><div class="side-block-title">${title}</div>${list.map(link).join('')}
+      <div class="side-total"><span>Total</span><span class="${tot < 0 ? 'neg' : ''}">${money(tot)}</span></div></div>`;
+  };
   $('#acc-list').innerHTML = (sec(GROUPS.courant, g.courant) + sec(GROUPS.epargne, g.epargne) + sec('Comptes de tiers', g.tiers)) || '<p class="muted small pad">Aucun compte</p>';
   $$('#sidebar [data-view]').forEach(el => el.classList.toggle('active', el.dataset.view === ({ catdetail: 'categories', payeedetail: 'payees' }[UI.view] || UI.view)));
   $('#due-badge').textContent = due || '';
@@ -369,7 +378,8 @@ function viewHome(m) {
         <span class="acc-fin muted small">${s.fin !== s.cur ? 'Solde à date : ' + money(s.cur) : ''}</span></a>`;
     }).join('');
     const title = k === 'tiers' ? 'Comptes de tiers <span class="muted small">(non comptés dans le total)</span>' : GROUPS[k];
-    return `<div class="card"><h3><span>${title}</span><span class="grp-total ${sub < 0 ? 'neg' : ''}">${money(sub)}</span></h3>${rows}</div>`;
+    return `<div class="card acc-group"><h3><span>${title}</span></h3>${rows}
+      <div class="grp-foot"><span>Total ${k === 'tiers' ? 'des comptes de tiers' : GROUPS[k].toLowerCase()}</span><span class="grp-total ${sub < 0 ? 'neg' : ''}">${money(sub)}</span></div></div>`;
   }).join('');
   const lb = D.settings.lastBackup;
   const backupOld = D.transactions.length && (!lb || (Date.now() - new Date(lb)) > 14 * 864e5);
@@ -597,7 +607,7 @@ function viewPayeeDetail(m, name) {
   const lines = D.transactions.filter(t => t.payee === name && !(t.transfer && t.transfer.split)).sort((a, b) => byDate(b, a));
   const total = lines.reduce((s, t) => s + t.amount, 0);
   m.innerHTML = `<div class="page">
-    <div class="home-head"><div><a href="#/beneficiaires" class="small">← Tous les bénéficiaires</a><h2>${esc(name)}</h2></div>
+    <div class="home-head"><div>${backBtn()}<a href="#/beneficiaires" class="small">← Tous les bénéficiaires</a><h2>${esc(name)}</h2></div>
       <div class="row-btns"><button data-a="ren">Renommer / fusionner</button></div></div>
     <div class="card cd-sum"><div><div class="muted small">${lines.length} opération(s)</div><div class="big ${total < 0 ? 'neg' : 'pos'}">${money(total)}</div></div></div>
     <div class="card table-card"><table class="list"><thead><tr><th>Date</th><th>Compte</th><th>Catégorie</th><th>Note</th><th class="num">Montant</th></tr></thead><tbody id="pd-body">
@@ -605,12 +615,120 @@ function viewPayeeDetail(m, name) {
       <td data-l="Catégorie">${esc(txnCatLabel(t))}</td><td data-l="Note">${esc(t.memo)}</td><td data-l="Montant" class="num ${t.amount < 0 ? 'neg' : 'pos'}">${money(t.amount)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucune opération.</td></tr>'}
     </tbody></table></div></div>`;
   m.onclick = e => {
+    if (backClick(e)) return;
     if (e.target.closest('[data-a=ren]')) { payeeRenameDialog(name); return; }
     const tr = e.target.closest('tr[data-id]');
     if (!tr) return;
     const t = txn(tr.dataset.id);
-    UI.pendingEdit = t.id; UI.period = 'all'; UI.search = ''; go('#/compte/' + t.accountId);
+    openTxnInRegister(t);
   };
+}
+
+/* ---- Navigation entre pages ---- */
+function backBtn() { return UI.canBack ? '<button class="back-btn" data-a="back">← Vue précédente</button>' : ''; }
+function backClick(e) { if (!e.target.closest('[data-a=back]')) return false; history.back(); return true; }
+function openTxnInRegister(t) { UI.pendingEdit = t.id; UI.period = 'all'; UI.search = ''; UI.unrec = false; go('#/compte/' + t.accountId); }
+
+/* ---- Menu du clic droit dans le registre ---- */
+function closeCtxMenu() { $$('.ctx-menu').forEach(x => x.remove()); }
+function regContextMenu(e, t) {
+  const items = [];
+  if (t.payee) items.push({ label: `Historique du bénéficiaire « ${t.payee} »`, hash: '#/beneficiaire/' + encodeURIComponent(t.payee) });
+  const cats = [...new Set((t.splits || []).map(s => s.cat).filter(Boolean))];
+  for (const id of cats.slice(0, 6)) {
+    const c = cat(id);
+    if (!c) continue;
+    if (c.parentId) items.push({ label: `Historique de la sous-catégorie « ${catPath(id)} »`, hash: '#/categorie/' + id });
+    const top = c.parentId || c.id;
+    if (!items.some(i => i.hash === '#/categorie/' + top)) items.push({ label: `Historique de la catégorie « ${cat(top).name} »`, hash: '#/categorie/' + top });
+  }
+  const other = t.transfer ? acc(t.transfer.accountId) : null;
+  if (other) items.push({ label: `Ouvrir le compte « ${other.name} »`, hash: '#/compte/' + other.id, focus: t.transfer.linkId });
+  if (!items.length) return;
+  e.preventDefault();
+  closeCtxMenu();
+  const menu = document.createElement('div');
+  menu.className = 'ctx-menu';
+  menu.innerHTML = items.map((it, i) => `<button data-i="${i}">${esc(it.label)}</button>`).join('');
+  document.body.appendChild(menu);
+  const r = menu.getBoundingClientRect();
+  menu.style.left = Math.max(4, Math.min(e.clientX, innerWidth - r.width - 8)) + 'px';
+  menu.style.top = Math.max(4, Math.min(e.clientY, innerHeight - r.height - 8)) + 'px';
+  menu.onclick = ev => {
+    const b = ev.target.closest('[data-i]');
+    if (!b) return;
+    const it = items[b.dataset.i];
+    closeCtxMenu();
+    UI.focusTxn = t.id;               // pour retrouver la ligne au retour
+    if (it.focus) { UI.pendingFocus = it.focus; UI.period = 'all'; }
+    go(it.hash);
+  };
+}
+
+/** Confirmation en 2 temps pour les suppressions : « Annuler » est le choix par défaut. */
+function confirmDanger(message, okLabel = 'Supprimer définitivement') {
+  return new Promise(resolve => {
+    const d = openDialog(`<div class="dlg-form"><h3>Confirmer la suppression</h3><p>${esc(message)}</p>
+      <p class="muted small">Cette action est définitive.</p>
+      <div class="dlg-actions"><button type="button" class="danger-solid" data-ok>${esc(okLabel)}</button><span class="spacer"></span><button type="button" data-close autofocus>Annuler</button></div></div>`);
+    let ok = false;
+    $('[data-ok]', d).onclick = () => { ok = true; d.close(); };
+    d.addEventListener('close', () => resolve(ok));
+    $('[data-close]', d).focus();
+  });
+}
+
+/* ================= Recherche dans tous les comptes ================= */
+function viewSearch(m) {
+  const S = UI.gs || (UI.gs = { q: '', acc: '', per: 'all' });
+  const years = [...new Set(D.transactions.map(t => t.date.slice(0, 4)))].sort().reverse();
+  m.innerHTML = `<div class="page">
+    <div class="home-head"><div>${backBtn()}<h2>Rechercher dans tous les comptes</h2>
+      <p class="muted small">Bénéficiaire, catégorie, note, n°, montant (ex. <b>380,98</b> ou <b>380</b>), date (ex. <b>12/2024</b>)… Plusieurs mots = toutes les conditions.</p></div></div>
+    <div class="cat-search gs-bar"><input type="search" id="gs-q" placeholder="Rechercher…" value="${esc(S.q)}">
+      <select id="gs-acc"><option value="">Tous les comptes</option>${sortedAccounts().map(a => `<option value="${a.id}">${esc(a.name)}${a.closed ? ' (clos)' : ''}</option>`).join('')}</select>
+      <select id="gs-per"><option value="all">Toutes les dates</option><option value="12m">12 derniers mois</option>${years.map(y => `<option value="${y}">${y}</option>`).join('')}</select></div>
+    <div id="gs-sum"></div>
+    <div class="card table-card"><table class="list gs-tbl"><thead><tr><th>Date</th><th>Compte</th><th>N°</th><th>Bénéficiaire</th><th>Catégorie</th><th>Note</th><th class="num">Montant</th></tr></thead><tbody id="gs-body"></tbody></table></div></div>`;
+  $('#gs-acc').value = S.acc; $('#gs-per').value = years.includes(S.per) || S.per === '12m' ? S.per : 'all';
+  const numRe = /^\d+([,.]\d{0,2})?$/;
+  const amtStr = c => (Math.abs(c) / 100).toFixed(2).replace('.', ',');
+  const draw = () => {
+    const words = normName(S.q).split(' ').filter(Boolean);
+    const body = $('#gs-body'), sum = $('#gs-sum');
+    if (!words.length && !S.acc) { sum.innerHTML = ''; body.innerHTML = '<tr><td colspan="7" class="muted">Saisis un ou plusieurs mots.</td></tr>'; return; }
+    const from = S.per === '12m' ? addMonthsISO(todayISO(), -12) : null;
+    const res = [];
+    for (const t of D.transactions) {
+      if (t.transfer && t.transfer.split) continue;
+      if (S.acc && t.accountId !== S.acc) continue;
+      if (S.per !== 'all' && (from ? t.date < from : !t.date.startsWith(S.per))) continue;
+      const a = acc(t.accountId);
+      const hay = normName([t.payee, t.memo, t.num, txnCatLabel(t), frDate(t.date), a ? a.name : '',
+        ...(t.splits || []).map(sp => (sp.cat ? catPath(sp.cat) : '') + ' ' + (sp.memo || '') + ' ' + (sp.xfer && acc(sp.xfer) ? acc(sp.xfer).name : '')),
+        t.transfer && acc(t.transfer.accountId) ? acc(t.transfer.accountId).name : ''].join(' | '));
+      const amts = [t.amount, ...(t.splits || []).map(sp => sp.amount)].map(amtStr);
+      if (words.every(w => hay.includes(w) || (numRe.test(w) && amts.some(x => x.startsWith(w.replace('.', ',')))))) res.push(t);
+    }
+    res.sort((x, y) => byDate(y, x));
+    const tot = res.reduce((s2, t) => s2 + t.amount, 0);
+    sum.innerHTML = `<p class="small gs-count"><b>${res.length}</b> opération(s) trouvée(s) — total <b class="${tot < 0 ? 'neg' : 'pos'}">${money(tot)}</b>${res.length > 2000 ? ' — seules les 2 000 plus récentes sont affichées' : ''}</p>`;
+    body.innerHTML = res.slice(0, 2000).map(t => `<tr data-id="${t.id}" class="clickable">
+      <td data-l="Date">${frDate(t.date)}</td><td data-l="Compte">${esc((acc(t.accountId) || {}).name || '?')}</td><td data-l="N°">${esc(t.num)}</td>
+      <td data-l="Bénéficiaire">${payeeHTML(t)}</td><td data-l="Catégorie">${esc(txnCatLabel(t))}</td><td data-l="Note">${esc(t.memo)}</td>
+      <td data-l="Montant" class="num ${t.amount < 0 ? 'neg' : 'pos'}">${money(t.amount)}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">Aucune opération ne correspond.</td></tr>';
+  };
+  let tm;
+  $('#gs-q').oninput = e => { clearTimeout(tm); tm = setTimeout(() => { S.q = e.target.value; draw(); }, 200); };
+  $('#gs-acc').onchange = e => { S.acc = e.target.value; draw(); };
+  $('#gs-per').onchange = e => { S.per = e.target.value; draw(); };
+  m.onclick = e => {
+    if (backClick(e)) return;
+    const tr = e.target.closest('tr[data-id]');
+    if (tr) openTxnInRegister(txn(tr.dataset.id));
+  };
+  draw();
+  if (!matchMedia('(max-width: 820px)').matches) $('#gs-q').focus();
 }
 
 /* ================= Registre d'un compte ================= */
@@ -635,7 +753,8 @@ function viewRegister(m, a) {
           <option value="3m">3 derniers mois</option><option value="12m">12 derniers mois</option>
           <option value="year">Année en cours</option><option value="prev">Depuis l’an dernier</option><option value="all">Tout</option>
         </select>
-        <button id="btn-rec">Rapprocher…</button>
+        <button id="btn-unrec" class="toggle ${UI.unrec ? 'on' : ''}" title="Afficher uniquement les opérations non rapprochées, toutes dates">Non rapprochées</button>
+        <button id="btn-rec" class="primary">Rapprocher…</button>
       </div>
     </div>
     <div class="rec-bar" id="rec-bar" hidden></div>
@@ -653,6 +772,18 @@ function viewRegister(m, a) {
   let st;
   $('#reg-search').oninput = e => { clearTimeout(st); st = setTimeout(() => { UI.search = e.target.value; refreshRegister(true); }, 200); };
   $('#btn-rec').onclick = () => startReconcile(a);
+  $('#btn-unrec').onclick = e => { UI.unrec = !UI.unrec; e.currentTarget.classList.toggle('on', UI.unrec); refreshRegister(true); };
+  $('#reg-body').oncontextmenu = e => {
+    const tr = e.target.closest('tr[data-id]');
+    if (tr) regContextMenu(e, txn(tr.dataset.id));
+  };
+  $('#reg-body').ondblclick = e => {
+    const tr = e.target.closest('tr[data-id]');
+    if (!tr || !UI.rec || e.target.closest('[data-act=status]')) return;
+    const t = txn(tr.dataset.id);
+    if (t.transfer && t.transfer.split) return;
+    REG.selected = t.id; tr.classList.add('sel'); REG.form.load(t); openEntryMobile();
+  };
   $('[data-act=edit-acc]').onclick = () => accountDialog(a);
   $('#fab').onclick = () => { REG.form.load(null); openEntryMobile(); };
   REG.form = mountEntryForm($('#entry'), {
@@ -665,6 +796,8 @@ function viewRegister(m, a) {
     if (!tr) return;
     const t = txn(tr.dataset.id);
     if (e.target.closest('[data-act=status]')) { toggleStatus(t); return; }
+    // Pendant un rapprochement, un clic sur la ligne la coche / décoche (double-clic pour la modifier)
+    if (UI.rec) { if (t.status !== 'R') toggleStatus(t); return; }
     if (t.transfer && t.transfer.split) {
       const parent = txn(t.transfer.linkId), pa = parent && acc(parent.accountId);
       if (parent && confirm(`Ce virement fait partie d’une opération ventilée du compte « ${pa ? pa.name : '?'} ».\nOuvrir cette opération pour la modifier ?`)) {
@@ -680,6 +813,12 @@ function viewRegister(m, a) {
   };
   REG.selected = null;
   refreshRegister(true);
+  const focusId = UI.pendingFocus || UI.focusTxn;
+  UI.pendingFocus = null; UI.focusTxn = null;
+  if (focusId && !UI.pendingEdit) {
+    const tr = $(`#reg-body tr[data-id="${focusId}"]`);
+    if (tr) { REG.selected = focusId; tr.classList.add('sel'); tr.scrollIntoView({ block: 'center' }); }
+  }
   if (UI.pendingEdit) {
     const t = txn(UI.pendingEdit); UI.pendingEdit = null;
     if (t && t.accountId === a.id) {
@@ -719,13 +858,14 @@ function refreshRegister(toBottom) {
   const rows = list.map(t => ({ t, bal: (bal += t.amount) }));
   let shown = rows;
   const q = UI.search.trim().toLowerCase();
-  if (rec) shown = rows.filter(r => r.t.status !== 'R');
+  if (rec || UI.unrec) shown = rows.filter(r => r.t.status !== 'R');
+  if (rec) { /* toutes les opérations non rapprochées */ }
   else if (q) {
     const qa = parseAmount(q);
-    shown = rows.filter(({ t }) => (t.payee || '').toLowerCase().includes(q) || (t.memo || '').toLowerCase().includes(q) ||
+    shown = shown.filter(({ t }) => (t.payee || '').toLowerCase().includes(q) || (t.memo || '').toLowerCase().includes(q) ||
       txnCatLabel(t).toLowerCase().includes(q) || (t.num || '').toLowerCase() === q ||
       (t.splits || []).some(s => s.cat && catPath(s.cat).toLowerCase().includes(q)) || (qa !== null && Math.abs(t.amount) === Math.abs(qa)));
-  } else {
+  } else if (!UI.unrec) {
     const from = periodStart(UI.period);
     if (from) shown = rows.filter(r => r.t.date >= from);
   }
@@ -748,7 +888,7 @@ function refreshRegister(toBottom) {
   }).join('');
   const empty = $('#reg-empty');
   empty.hidden = shown.length > 0;
-  empty.textContent = rows.length ? 'Aucune opération pour cette période ou cette recherche.' : 'Aucune opération. Saisis ta première opération ci-dessous.';
+  empty.textContent = UI.unrec && rows.length ? 'Toutes les opérations de ce compte sont rapprochées.' : rows.length ? 'Aucune opération pour cette période ou cette recherche.' : 'Aucune opération. Saisis ta première opération ci-dessous.';
   const s = accountStats(a);
   $('#reg-bal').innerHTML = `<span class="main">Solde final <b class="${s.fin < 0 ? 'neg' : ''}">${money(s.fin)}</b></span>
     ${s.fin !== s.cur ? `<span class="main">Solde à date <b class="${s.cur < 0 ? 'neg' : ''}">${money(s.cur)}</b></span>` : ''}
@@ -758,28 +898,42 @@ function refreshRegister(toBottom) {
   db.hidden = !due.length || !!rec;
   db.innerHTML = `${due.length} opération(s) périodique(s) à saisir. <a href="#/echeancier">Voir l’échéancier</a>`;
   renderRecBar(a);
+  $('#reg-period').disabled = !!(UI.unrec || rec);
   wrap.scrollTop = toBottom ? wrap.scrollHeight : keep;
 }
 
-/* ---- Rapprochement ---- */
+/* ---- Rapprochement (comme dans Money) ---- */
 function startReconcile(a) {
+  if (UI.rec) { toast('Un rapprochement est déjà en cours.'); return; }
   const s = accountStats(a);
-  const d = openDialog(`<form method="dialog" class="dlg-form">
-    <h3>Rapprochement — ${esc(a.name)}</h3>
-    <p class="muted small">Solde de départ (dernier rapprochement) : <b>${money(s.rec)}</b>${a.lastRec ? ` au ${frDate(a.lastRec.date)}` : ''}</p>
-    <label>Date du relevé<input type="date" name="date" value="${todayISO()}" required></label>
-    <label>Solde final du relevé<input name="end" inputmode="decimal" required placeholder="ex. 1 234,56"></label>
-    <div class="dlg-actions"><span class="spacer"></span><button type="button" data-close>Annuler</button><button type="submit" class="primary">Commencer</button></div>
+  const pend = a.pendingRec;
+  const unrecN = D.transactions.filter(t => t.accountId === a.id && t.status !== 'R').length;
+  const d = openDialog(`<form method="dialog" class="dlg-form rec-dlg">
+    <h3>Rapprocher le compte « ${esc(a.name)} »</h3>
+    <p class="muted small">Saisis les informations de ton relevé bancaire.${pend ? ' <b>Un rapprochement commencé a été repris.</b>' : ''}</p>
+    <div class="rec-start"><span>Solde de départ<small>${a.lastRec ? `dernier relevé rapproché, au ${frDate(a.lastRec.date)}` : 'opérations déjà rapprochées'}</small></span><b class="${s.rec < 0 ? 'neg' : ''}">${money(s.rec)}</b></div>
+    <label>Date du relevé<input type="date" name="date" value="${pend ? pend.date : todayISO()}" required></label>
+    <label>Solde final du relevé<input name="end" inputmode="decimal" required placeholder="ex. 1 234,56" value="${pend ? amtInput(pend.end) : ''}"></label>
+    <div class="rec-start"><span>Variation à retrouver<small>solde final − solde de départ</small></span><b id="rec-var">—</b></div>
+    <p class="muted small">${unrecN} opération(s) non rapprochée(s) seront affichées : coche celles qui figurent sur le relevé.</p>
+    <div class="dlg-actions"><span class="spacer"></span><button type="button" data-close>Annuler</button><button type="submit" class="primary">Commencer le pointage</button></div>
   </form>`);
   const f = $('form', d);
+  const upd = () => { const e = parseAmount(f.end.value); const v = $('#rec-var', d); v.textContent = e === null ? '—' : money(e - s.rec); v.className = e !== null && e - s.rec < 0 ? 'neg' : ''; };
+  f.end.oninput = upd; upd();
+  setTimeout(() => (pend ? f.end : f.end).focus(), 0);
   f.onsubmit = e => {
     e.preventDefault();
     const end = parseAmount(f.end.value);
     if (end === null) { alert('Solde invalide.'); return; }
     const initialCleared = D.transactions.filter(t => t.accountId === a.id && t.status === 'c').map(t => t.id);
+    a.pendingRec = { date: f.date.value, end };
+    persist();
     UI.rec = { accountId: a.id, date: f.date.value, end, initialCleared };
+    UI.search = ''; const rs = $('#reg-search'); if (rs) rs.value = '';
     d.close();
-    refreshRegister(true);
+    refreshRegister(false);
+    $('#reg-wrap').scrollTop = 0;
   };
 }
 
@@ -791,14 +945,19 @@ function renderRecBar(a) {
   if (!rec) return;
   const s = accountStats(a);
   const diff = rec.end - s.cleared;
-  bar.innerHTML = `<div class="rec-info"><b>Rapprochement en cours</b> — relevé du ${frDate(rec.date)}. Coche (colonne P) les opérations présentes sur le relevé.</div>
-    <div class="rec-nums"><span>Départ <b>${money(s.rec)}</b></span><span>Pointé <b>${money(s.cleared)}</b></span><span>Relevé <b>${money(rec.end)}</b></span>
-    <span class="rec-diff ${diff === 0 ? 'ok' : 'ko'}">Écart <b>${money(diff)}</b></span></div>
+  const nChecked = D.transactions.filter(t => t.accountId === a.id && t.status === 'c').length;
+  bar.innerHTML = `<div class="rec-info"><b>Rapprochement en cours</b> — relevé du ${frDate(rec.date)}. Clique sur une ligne (ou dans la colonne P) pour la cocher ; double-clic pour la modifier.</div>
+    <div class="rec-nums">
+      <span>Solde de départ <b>${money(s.rec)}</b></span>
+      <span>Solde du relevé <b>${money(rec.end)}</b></span>
+      <span>Variation du relevé <b>${money(rec.end - s.rec)}</b></span>
+      <span>Opérations cochées (${nChecked}) <b>${money(s.cleared - s.rec)}</b></span>
+      <span class="rec-diff ${diff === 0 ? 'ok' : 'ko'}">${diff === 0 ? 'Équilibré ✓' : 'Écart'} <b>${money(diff)}</b></span></div>
     <div class="rec-btns">
-      <button data-r="finish" class="primary" ${diff === 0 ? '' : 'disabled'}>Terminer</button>
+      <button data-r="finish" class="primary" ${diff === 0 ? '' : 'disabled'}>Terminer le rapprochement</button>
       ${diff !== 0 ? '<button data-r="adjust">Ajuster l’écart…</button>' : ''}
       <button data-r="later">Finir plus tard</button>
-      <button data-r="cancel">Annuler</button></div>`;
+      <button data-r="cancel">Abandonner</button></div>`;
   bar.onclick = e => {
     const b = e.target.closest('[data-r]');
     if (!b) return;
@@ -806,17 +965,19 @@ function renderRecBar(a) {
     if (r === 'finish') {
       D.transactions.forEach(t => { if (t.accountId === a.id && t.status === 'c') t.status = 'R'; });
       a.lastRec = { date: rec.date, balance: rec.end };
+      delete a.pendingRec;
       UI.rec = null; persist(); refreshRegister(true);
       toast('Rapprochement terminé.');
     } else if (r === 'adjust') {
       if (!confirm(`Créer une opération d’ajustement de ${money(diff)} pour équilibrer le rapprochement ?`)) return;
       const t = saveTxn({ accountId: a.id, date: rec.date, num: '', payee: 'Ajustement de rapprochement', memo: '', amount: diff, splits: [{ cat: null, amount: diff, memo: '' }], transfer: null }, null);
       t.status = 'c'; persist(); refreshRegister(false);
-    } else if (r === 'later') { UI.rec = null; refreshRegister(true); toast('Pointage conservé. Tu pourras reprendre plus tard.'); }
+    } else if (r === 'later') { UI.rec = null; persist(); refreshRegister(true); toast('Pointage conservé. Clique sur « Rapprocher… » pour reprendre.'); }
     else if (r === 'cancel') {
-      if (!confirm('Annuler le rapprochement et revenir au pointage d’origine ?')) return;
+      if (!confirm('Abandonner le rapprochement et revenir au pointage d’origine ?')) return;
       const init = new Set(rec.initialCleared);
       D.transactions.forEach(t => { if (t.accountId === a.id && t.status !== 'R') t.status = init.has(t.id) ? 'c' : ''; });
+      delete a.pendingRec;
       UI.rec = null; persist(); refreshRegister(true);
     }
   };
@@ -830,6 +991,8 @@ function mountEntryForm(container, o) {
     <div class="ef-head">
       <div class="ef-tabs"><button type="button" data-kind="debit">Débit</button><button type="button" data-kind="credit">Crédit</button><button type="button" data-kind="transfer">Virement</button></div>
       <span class="ef-title"></span>
+      <span class="spacer"></span>
+      <button type="button" class="ef-del danger">Supprimer…</button>
       <button type="button" class="icon ef-close" title="Fermer">✕</button>
     </div>
     <div class="ef-grid">
@@ -849,8 +1012,6 @@ function mountEntryForm(container, o) {
       <button type="submit" class="primary">Enregistrer</button>
       <button type="button" class="ef-new">${isSched ? 'Annuler' : 'Nouvelle'}</button>
       ${isSched ? '' : '<button type="button" class="ef-mksched" title="Créer une opération périodique à partir de celle-ci">Rendre périodique…</button>'}
-      <span class="spacer"></span>
-      <button type="button" class="ef-del danger">Supprimer</button>
     </div>
   </form>`;
   const f = $('form', container);
@@ -981,17 +1142,18 @@ function mountEntryForm(container, o) {
       return;
     }
     if (b.classList.contains('ef-del') && st.item) {
-      if (isSched) {
-        if (!confirm('Supprimer cette opération périodique ?')) return;
-        D.schedules = D.schedules.filter(s => s !== st.item);
-      } else {
-        const t = st.item;
-        if (!confirm(t.transfer ? 'Supprimer ce virement (et sa contrepartie dans l’autre compte) ?' : 'Supprimer cette opération ?')) return;
-        deleteTxn(t);
-      }
-      persist();
-      if (o.onSaved) o.onSaved(null);
-      load(null);
+      const item = st.item;
+      const what = isSched ? `l’opération périodique « ${item.payee || txnCatLabel(item)} »`
+        : `${item.transfer ? 'le virement (et sa contrepartie dans l’autre compte)' : 'l’opération'} du ${frDate(item.date)} « ${item.payee || txnCatLabel(item)} » de ${money(item.amount)}`;
+      confirmDanger(`Supprimer ${what} ?`).then(ok => {
+        if (!ok || st.item !== item) return;
+        if (isSched) D.schedules = D.schedules.filter(s => s !== item);
+        else deleteTxn(item);
+        persist();
+        if (o.onSaved) o.onSaved(null);
+        load(null);
+        toast('Supprimé.');
+      });
     }
   };
   f.addEventListener('keydown', e => { if (e.key === 'Escape' && o.onClose) o.onClose(); });
@@ -1252,7 +1414,7 @@ function viewCatDetail(m, c) {
   const P = UI.catPeriod || 'all';
   const usedAcc = [...new Set(lines.map(l => l.t.accountId))].map(acc).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
   m.innerHTML = `<div class="page">
-    <div class="home-head"><div><a href="#/categories" class="small">← Toutes les catégories</a><h2>${esc(catPath(c.id))}</h2>
+    <div class="home-head"><div>${backBtn()}<a href="#/categories" class="small">← Toutes les catégories</a><h2>${esc(catPath(c.id))}</h2>
       ${ids.size > 1 ? `<p class="muted small">Y compris ses ${ids.size - 1} sous-catégorie(s).</p>` : ''}</div>
       <div class="row-btns">
         <select id="cd-period"><option value="all">Toutes les dates</option><option value="12m">12 derniers mois</option>${years.map(y => `<option value="${y}">${y}</option>`).join('')}</select>
@@ -1286,8 +1448,9 @@ function viewCatDetail(m, c) {
     const tr = e.target.closest('tr[data-id]');
     if (!tr) return;
     const t = txn(tr.dataset.id);
-    UI.pendingEdit = t.id; UI.period = 'all'; go('#/compte/' + t.accountId);
+    openTxnInRegister(t);
   };
+  m.onclick = backClick;
   draw();
 }
 
@@ -1603,7 +1766,9 @@ async function start() {
   $('#scrim').onclick = () => document.body.classList.remove('nav-open');
   $('#add-account').onclick = () => { document.body.classList.remove('nav-open'); accountDialog(null); };
   $('#org-accounts').onclick = () => { document.body.classList.remove('nav-open'); organizeDialog(); };
-  window.addEventListener('hashchange', route);
+  window.addEventListener('hashchange', e => { UI.prevHash = new URL(e.oldURL).hash || '#/'; route(); });
+  document.addEventListener('click', e => { if (!e.target.closest('.ctx-menu')) closeCtxMenu(); });
+  window.addEventListener('blur', closeCtxMenu);
   route();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 }

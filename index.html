@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="styles.css?v=9">
+<link rel="stylesheet" href="styles.css?v=10">
 </head>
 <body>
 <header class="topbar">
@@ -20,21 +20,23 @@
 <aside id="sidebar">
   <nav>
     <a href="#/" data-view="home" class="nav-link">Accueil</a>
-    <div class="side-section">Comptes</div>
+    <a href="#/recherche" data-view="search" class="nav-link">Rechercher</a>
     <div id="acc-list"></div>
     <div class="side-tools"><button id="add-account" class="side-add">+ Nouveau compte</button><button id="org-accounts" class="side-add" title="Changer l'ordre et les groupes des comptes">Organiser</button></div>
-    <div class="side-section">Outils</div>
-    <a href="#/echeancier" data-view="schedules" class="nav-link">Échéancier <span class="badge" id="due-badge" hidden></span></a>
-    <a href="#/categories" data-view="categories" class="nav-link">Catégories</a>
-    <a href="#/beneficiaires" data-view="payees" class="nav-link">Bénéficiaires</a>
-    <a href="#/outils" data-view="tools" class="nav-link">Import et sauvegarde</a>
+    <div class="side-block">
+      <div class="side-block-title">Outils</div>
+      <a href="#/echeancier" data-view="schedules" class="nav-link">Échéancier <span class="badge" id="due-badge" hidden></span></a>
+      <a href="#/categories" data-view="categories" class="nav-link">Catégories</a>
+      <a href="#/beneficiaires" data-view="payees" class="nav-link">Bénéficiaires</a>
+      <a href="#/outils" data-view="tools" class="nav-link">Import et sauvegarde</a>
+    </div>
     <div class="app-version">Version <span id="app-version"></span></div>
   </nav>
 </aside>
 <main id="main"></main>
 <datalist id="dl-payees"></datalist>
 <datalist id="dl-cats"></datalist>
-<script src="qif.js?v=9"></script>
-<script src="app.js?v=9"></script>
+<script src="qif.js?v=10"></script>
+<script src="app.js?v=10"></script>
 </body>
 </html>
