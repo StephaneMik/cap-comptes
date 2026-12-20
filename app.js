@@ -153,7 +153,8 @@ const acc = id => D.accounts.find(a => a.id === id);
 const cat = id => D.categories.find(c => c.id === id);
 const txn = id => D.transactions.find(t => t.id === id);
 const sched = id => D.schedules.find(s => s.id === id);
-const accByName = n => D.accounts.find(a => a.name.toLowerCase() === String(n).trim().toLowerCase());
+const normName = n => String(n || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+const accByName = n => D.accounts.find(a => normName(a.name) === normName(n)) || D.accounts.find(a => a.qifName && normName(a.qifName) === normName(n));
 
 function catPath(id) {
   const c = cat(id);
@@ -1099,9 +1100,16 @@ async function prepareImport(files) {
     const sections = QIF.parse(text);
     sections.forEach((sec, i) => {
       const name = sec.name || file.name.replace(/\.qif$/i, '') + (sections.length > 1 ? ` ${i + 1}` : '');
-      items.push({ file: file.name, sec, name, type: QIF.accountType(sec.type), order: QIF.detectOrder(sec.records.map(r => r.date)) });
+      const f0 = sec.records[0], m0 = f0 && /^\[(.*)\]$/.exec((f0.cat || '').trim());
+      items.push({ file: file.name, sec, name, cand: m0 ? m0[1].trim() : '', payee0: f0 ? f0.payee || '' : '', type: QIF.accountType(sec.type), order: QIF.detectOrder(sec.records.map(r => r.date)) });
     });
   }
+  // La 1re opération d'un export Money est le solde d'ouverture, avec le nom du compte lui-même entre crochets.
+  // Ce n'en est pas un si ce nom est celui d'un autre fichier de l'import (vrai virement).
+  items.forEach(it => {
+    const unique = it.cand && !items.some(o => o !== it && normName(o.cand) === normName(it.cand));
+    if (it.cand && (OPENING_RE.test(it.payee0) || !it.payee0 || unique)) { it.moneyName = it.cand; it.name = it.cand; }
+  });
   const box = $('#qif-preview');
   if (!items.length) { box.innerHTML = '<p class="notice warn">Aucune opération trouvée dans ce fichier.</p>'; return; }
   box.innerHTML = items.map((it, i) => {
@@ -1109,7 +1117,7 @@ async function prepareImport(files) {
     const existing = accByName(it.name);
     if (it.type === 'invest') return `<div class="imp-item"><b>${esc(it.name)}</b> — compte de placement : non pris en charge pour l’instant, ignoré.</div>`;
     return `<div class="imp-item" data-i="${i}">
-      <div><b>${esc(it.file)}</b> — ${it.sec.records.length} opérations${dates.length ? `, du ${frDate(dates[0])} au ${frDate(dates[dates.length - 1])}` : ''}</div>
+      <div><b>${esc(it.file)}</b>${it.moneyName ? ` → compte Money « <b>${esc(it.moneyName)}</b> »` : ''} — ${it.sec.records.length} opérations${dates.length ? `, du ${frDate(dates[0])} au ${frDate(dates[dates.length - 1])}` : ''}</div>
       ${dates.length && dates[0] < '2002-01-01' ? `<div class="small muted">${dates[dates.length - 1] < '2002-01-01' ? 'Compte entièrement antérieur à l’euro' : 'Historique antérieur à 2002'} : si Money affiche ce compte en francs (F ou FRF), coche la conversion ci-dessous.</div>` : ''}
       <div class="imp-grid">
         <label>Importer dans<select data-f="target"><option value="new">Nouveau compte…</option>${D.accounts.map(a => `<option value="${a.id}" ${existing === a ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
@@ -1125,8 +1133,9 @@ async function prepareImport(files) {
     $$('[data-newonly]', e.target.closest('.imp-item')).forEach(el => { el.hidden = e.target.value !== 'new'; });
   };
   $('#do-import').onclick = async () => {
-    const stats = { added: 0, dup: 0, errors: 0, newAccounts: [], splitXfers: 0, notes: [] };
+    const stats = { added: 0, dup: 0, errors: 0, newAccounts: [], placeholders: [], splitXfers: 0, notes: [] };
     await IDB.set('avant-import', clone(D));
+    const jobs = [];
     for (const el of $$('.imp-item[data-i]', box)) {
       const it = items[+el.dataset.i];
       const g = f => $(`[data-f=${f}]`, el).value;
@@ -1138,24 +1147,29 @@ async function prepareImport(files) {
         if (!target) { target = { id: uid(), name, type: g('type'), opening: 0, openingDate: null, closed: false, excluded: chk('excl') }; D.accounts.push(target); stats.newAccounts.push(name); }
         else if (chk('excl')) target.excluded = true;
       } else target = acc(g('target'));
-      importSection(it.sec, target, g('order'), stats, chk('frf'));
+      if (it.moneyName && normName(it.moneyName) !== normName(target.name)) target.qifName = it.moneyName;
+      jobs.push([it, target, g('order'), chk('frf')]);
     }
+    for (const [it, target, order, frf] of jobs) importSection(it.sec, target, order, stats, frf, it.moneyName);
+    const ph = stats.placeholders.filter(n => { const a = accByName(n); return a && !jobs.some(j => j[1] === a); });
     D.settings.lastImport = new Date().toISOString();
     await persist();
     render();
     // Le rendu a remplacé la page : on réaffiche le résultat
     $('#qif-preview').innerHTML = `<div class="notice ok"><b>Import terminé.</b> ${stats.added} opération(s) importée(s)${stats.dup ? `, ${stats.dup} déjà présente(s) ignorée(s) ou rapprochée(s) avec un virement existant` : ''}${stats.errors ? `, ${stats.errors} ligne(s) illisible(s)` : ''}.
       ${stats.newAccounts.length ? `<br>Comptes créés : ${stats.newAccounts.map(esc).join(', ')}.` : ''}
+      ${ph.length ? `</div><div class="notice warn"><b>Comptes créés uniquement à partir de virements</b> (ils n’étaient pas dans les fichiers importés) : ${ph.map(esc).join(', ')}.<br>
+        Leur solde n’est pas fiable. Si ce sont des comptes à toi (par exemple des comptes clos dans Money), exporte-les aussi depuis Money et importe-les ; sinon, marque-les comme clos (bouton ⚙ du compte).` : ''}
       ${stats.splitXfers ? `<br>${stats.splitXfers} ligne(s) de ventilation étaient des virements : classées dans la catégorie « Virements internes ».` : ''}
       ${stats.notes.map(n => '<br>' + esc(n)).join('')}
       <br>Vérifie les soldes de chaque compte par rapport à Money.</div>`;
   };
 }
 
-const OPENING_RE = /^(opening balance|solde (d['’])?ouverture|solde initial|solde d['’]ouverture)/i;
+const OPENING_RE = /^(opening balance|solde (d['’] ?)?ouverture|solde initial|solde de d[ée]part)/i;
 
 const FRF = 6.55957;
-function importSection(sec, target, order, stats, frf) {
+function importSection(sec, target, order, stats, frf, moneyName) {
   const conv = v => (v === null || !frf ? v : Math.round(v / FRF));
   // Opérations déjà présentes dans le compte cible (pour éviter les doublons et relier les virements)
   const keyOf = (date, amount, xAcc, payee) => xAcc ? `${date}|${amount}|x:${xAcc}` : `${date}|${amount}|p:${String(payee || '').trim().toLowerCase()}`;
@@ -1173,7 +1187,8 @@ function importSection(sec, target, order, stats, frf) {
     if (!date || amount === null) { stats.errors++; continue; }
     const L = (r.cat || '').trim();
     const xm = /^\[(.*)\]$/.exec(L);
-    if (first && (OPENING_RE.test(r.payee || '') || (xm && xm[1].trim().toLowerCase() === target.name.toLowerCase()))) {
+    const selfRef = xm && [target.name, target.qifName, moneyName].some(n => n && normName(n) === normName(xm[1]));
+    if (first && (OPENING_RE.test(r.payee || '') || selfRef)) {
       first = false;
       if (!target.opening) { target.opening = amount; target.openingDate = date; }
       else stats.notes.push(`Solde d’ouverture de « ${target.name} » déjà défini : celui du fichier (${money(amount)}) est ignoré.`);
@@ -1184,9 +1199,9 @@ function importSection(sec, target, order, stats, frf) {
     let xAcc = null;
     if (xm && !(r.splits && r.splits.length)) {
       const nm = xm[1].trim();
-      if (nm.toLowerCase() !== target.name.toLowerCase()) {
+      if (!selfRef) {
         xAcc = accByName(nm);
-        if (!xAcc) { xAcc = { id: uid(), name: nm, type: 'courant', opening: 0, openingDate: null, closed: false }; D.accounts.push(xAcc); stats.newAccounts.push(nm); }
+        if (!xAcc) { xAcc = { id: uid(), name: nm, type: 'courant', opening: 0, openingDate: null, closed: false }; D.accounts.push(xAcc); stats.newAccounts.push(nm); stats.placeholders.push(nm); }
       }
     }
     const k = keyOf(date, amount, xAcc && xAcc.id, r.payee);
