@@ -73,7 +73,7 @@ function openDialog(html, cls = '') {
 }
 
 /* ================= Constantes ================= */
-const APP_VERSION = '11';
+const APP_VERSION = '12';
 const ACC_TYPES = { courant: 'Compte courant', epargne: 'Épargne', carte: 'Carte de crédit', especes: 'Espèces', autre: 'Autre' };
 const FREQS = { week: 'Hebdomadaire', '2week': 'Toutes les 2 semaines', month: 'Mensuelle', '2month': 'Tous les 2 mois', quarter: 'Trimestrielle', semester: 'Semestrielle', year: 'Annuelle' };
 const FREQ_MONTHS = { month: 1, '2month': 2, quarter: 3, semester: 6, year: 12 };
@@ -128,11 +128,20 @@ const IDB = {
 };
 
 let saving = Promise.resolve();
-function persist() {
-  D.updatedAt = new Date().toISOString();
+function persist(fromRemote) {
+  if (!fromRemote) D.updatedAt = new Date().toISOString();
   const snapshot = clone(D);
   saving = saving.then(() => IDB.set('data', snapshot)).catch(e => alert("Erreur d'enregistrement : " + e.message));
+  if (!fromRemote && typeof Sync !== 'undefined') Sync.changed();
   return saving;
+}
+
+/** Met à niveau des données (locales, restaurées ou reçues de la synchronisation). */
+function migrate(d) {
+  d.settings = d.settings || {};
+  d.schedules = d.schedules || [];
+  d.accounts.forEach((a, i) => { if (!a.group) a.group = defaultGroup(a); if (a.order == null) a.order = i; });
+  return d;
 }
 
 async function loadData() {
@@ -146,9 +155,7 @@ async function loadData() {
     }
     await persist();
   }
-  D.settings = D.settings || {};
-  D.accounts.forEach((a, i) => { if (!a.group) a.group = defaultGroup(a); if (a.order == null) a.order = i; });
-  D.schedules = D.schedules || [];
+  migrate(D);
 }
 
 const acc = id => D.accounts.find(a => a.id === id);
@@ -1585,6 +1592,7 @@ function deleteCategoryDialog(c, u) {
 function viewTools(m) {
   const lb = D.settings.lastBackup;
   m.innerHTML = `<div class="page">
+    ${Sync.cardHTML()}
     <div class="card"><h3>Importer depuis Microsoft Money (QIF)</h3>
       <p class="small">Dans Money 2005 : <b>Fichier → Exporter</b>, choisis le format <b>QIF</b>, puis exporte chaque compte. Sélectionne ensuite ici un ou plusieurs fichiers.</p>
       <p class="small muted">Les virements entre comptes sont reliés automatiquement. Une opération déjà présente n’est pas importée deux fois.</p>
@@ -1618,6 +1626,7 @@ function viewTools(m) {
   $('#qif-file').onchange = e => prepareImport([...e.target.files]);
   $('#restore-file').onchange = e => restoreBackup(e.target.files[0]);
   m.onclick = e => {
+    if (Sync.onCardClick(e)) return;
     const b = e.target.closest('[data-a]');
     if (!b) return;
     if (b.dataset.a === 'backup') exportBackup();
@@ -1654,7 +1663,7 @@ async function restoreBackup(file) {
     if (data.app !== 'cap-comptes' || !Array.isArray(data.transactions)) throw new Error('Ce fichier n’est pas une sauvegarde Cap Comptes.');
     if (!confirm(`Remplacer les données actuelles par cette sauvegarde (${data.accounts.length} comptes, ${data.transactions.length} opérations, du ${new Date(data.updatedAt).toLocaleString('fr-FR')}) ?`)) return;
     await IDB.set('avant-restauration', clone(D));
-    D = data;
+    D = migrate(data);
     await persist();
     toast('Sauvegarde restaurée.');
     go('#/');
@@ -1848,6 +1857,7 @@ function importSection(sec, target, order, stats, frf, moneyName) {
 /* ================= Démarrage ================= */
 async function start() {
   await loadData();
+  const syncFresh = await Sync.init();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   $('#app-version').textContent = APP_VERSION;
   $('#menu-btn').onclick = () => document.body.classList.toggle('nav-open');
@@ -1858,6 +1868,7 @@ async function start() {
   document.addEventListener('click', e => { if (!e.target.closest('.ctx-menu')) closeCtxMenu(); });
   window.addEventListener('blur', closeCtxMenu);
   route();
+  Sync.afterStart(syncFresh);
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 start();
