@@ -73,7 +73,7 @@ function openDialog(html, cls = '') {
 }
 
 /* ================= Constantes ================= */
-const APP_VERSION = '6';
+const APP_VERSION = '7';
 const ACC_TYPES = { courant: 'Compte courant', epargne: 'Épargne', carte: 'Carte de crédit', especes: 'Espèces', autre: 'Autre' };
 const FREQS = { week: 'Hebdomadaire', '2week': 'Toutes les 2 semaines', month: 'Mensuelle', '2month': 'Tous les 2 mois', quarter: 'Trimestrielle', semester: 'Semestrielle', year: 'Annuelle' };
 const FREQ_MONTHS = { month: 1, '2month': 2, quarter: 3, semester: 6, year: 12 };
@@ -201,11 +201,17 @@ function sortedCategories() {
 function txnCatLabel(t) {
   if (t.transfer) {
     const a = acc(t.transfer.accountId);
-    return (t.amount < 0 ? 'Virement vers ' : 'Virement de ') + (a ? a.name : '?');
+    return (t.amount < 0 ? 'Virement vers ' : 'Virement de ') + (a ? a.name : '?') + (t.transfer.split ? ' (ventilée)' : '');
   }
   if (t.splits && t.splits.length > 1) return `Ventilée (${t.splits.length} lignes)`;
-  if (t.splits && t.splits[0] && t.splits[0].cat) return catPath(t.splits[0].cat);
+  if (t.splits && t.splits[0]) return splitLabel(t.splits[0]);
   return '';
+}
+
+/** Libellé d'une ligne de ventilation : catégorie, ou [Compte] pour un virement. */
+function splitLabel(s) {
+  if (s.xfer) { const a = acc(s.xfer); return `[${a ? a.name : '?'}]`; }
+  return s.cat ? catPath(s.cat) : '';
 }
 
 function accountStats(a) {
@@ -226,6 +232,7 @@ function saveTxn(base, existing) {
   let t = existing;
   if (!t) { t = { id: uid(), seq: ++D.seq, status: '' }; D.transactions.push(t); }
   const oldLink = t.transfer && t.transfer.linkId;
+  const oldSplitLinks = (t.splits || []).map(x => x.linkId).filter(Boolean);
   Object.assign(t, base);
   if (t.transfer) {
     let cp = oldLink && txn(oldLink);
@@ -233,10 +240,33 @@ function saveTxn(base, existing) {
     Object.assign(cp, { accountId: t.transfer.accountId, date: t.date, payee: t.payee, memo: t.memo, amount: -t.amount, splits: [], transfer: { accountId: t.accountId, linkId: t.id } });
     t.transfer = { accountId: t.transfer.accountId, linkId: cp.id };
   } else if (oldLink) removeTxns([oldLink]);
+  // Lignes de ventilation qui sont des virements : une contrepartie par ligne dans l'autre compte
+  const keep = new Set();
+  for (const sp of t.splits || []) {
+    if (!sp.xfer) { delete sp.linkId; continue; }
+    let cp = sp.linkId && txn(sp.linkId);
+    if (!cp) { cp = { id: uid(), seq: ++D.seq, status: '', num: '' }; D.transactions.push(cp); }
+    Object.assign(cp, { accountId: sp.xfer, date: t.date, payee: t.payee, memo: sp.memo || t.memo, amount: -sp.amount, splits: [], transfer: { accountId: t.accountId, linkId: t.id, split: true } });
+    sp.linkId = cp.id; keep.add(cp.id);
+  }
+  const drop = oldSplitLinks.filter(id => !keep.has(id));
+  if (drop.length) removeTxns(drop);
   return t;
 }
 function removeTxns(ids) { const s = new Set(ids); D.transactions = D.transactions.filter(t => !s.has(t.id)); }
-function deleteTxn(t) { removeTxns([t.id, t.transfer && t.transfer.linkId].filter(Boolean)); }
+/** Une contrepartie de ventilation perd son lien : la ligne d'origine devient « sans catégorie ». */
+function detachSplitCounterpart(cp) {
+  const parent = txn(cp.transfer.linkId);
+  const sp = parent && (parent.splits || []).find(x => x.linkId === cp.id);
+  if (sp) { delete sp.xfer; delete sp.linkId; sp.cat = null; }
+}
+function deleteTxn(t) {
+  const ids = [t.id, ...(t.splits || []).map(x => x.linkId).filter(Boolean)];
+  if (t.transfer && t.transfer.split) detachSplitCounterpart(t);
+  else if (t.transfer) ids.push(t.transfer.linkId);
+  removeTxns(ids);
+}
+const stripLinks = splits => (splits || []).map(x => { const y = { ...x }; delete y.linkId; return y; });
 
 /* ---- Opérations périodiques ---- */
 function nextDateOf(s) {
@@ -249,7 +279,7 @@ function advanceSchedule(s) {
   if (s.endDate && s.nextDate > s.endDate) s.active = false;
 }
 function scheduleBase(s) {
-  return { accountId: s.accountId, date: s.nextDate, num: s.num || '', payee: s.payee || '', memo: s.memo || '', amount: s.amount, splits: clone(s.splits || []), transfer: s.transfer ? { accountId: s.transfer.accountId } : null };
+  return { accountId: s.accountId, date: s.nextDate, num: s.num || '', payee: s.payee || '', memo: s.memo || '', amount: s.amount, splits: stripLinks(s.splits), transfer: s.transfer ? { accountId: s.transfer.accountId } : null };
 }
 function postSchedule(s) { saveTxn(scheduleBase(s), null); advanceSchedule(s); }
 const dueSchedules = () => D.schedules.filter(s => s.active !== false && s.nextDate <= todayISO()).sort((a, b) => a.nextDate.localeCompare(b.nextDate));
@@ -283,7 +313,8 @@ function refreshLists() {
   const payees = new Set();
   for (const t of D.transactions) if (t.payee) payees.add(t.payee);
   $('#dl-payees').innerHTML = [...payees].sort((a, b) => a.localeCompare(b, 'fr')).map(p => `<option value="${esc(p)}">`).join('');
-  $('#dl-cats').innerHTML = sortedCategories().map(c => `<option value="${esc(catPath(c.id))}">`).join('');
+  $('#dl-cats').innerHTML = sortedCategories().map(c => `<option value="${esc(catPath(c.id))}">`).join('') +
+    D.accounts.filter(a => !a.closed).map(a => `<option value="[${esc(a.name)}]">`).join('');
 }
 
 function renderSidebar() {
@@ -386,7 +417,12 @@ function accountDialog(a) {
       const n = D.transactions.filter(t => t.accountId === a.id).length;
       if (!confirm(`Supprimer le compte « ${a.name} » et ses ${n} opération(s) ?\nLes virements correspondants seront aussi supprimés des autres comptes.\n\nCette action est définitive (pense à faire une sauvegarde avant).`)) return;
       const ids = [];
-      D.transactions.forEach(t => { if (t.accountId === a.id) { ids.push(t.id); if (t.transfer) ids.push(t.transfer.linkId); } });
+      D.transactions.forEach(t => {
+        if (t.accountId !== a.id) return;
+        ids.push(t.id, ...(t.splits || []).map(x => x.linkId).filter(Boolean));
+        if (t.transfer && t.transfer.split) detachSplitCounterpart(t);
+        else if (t.transfer) ids.push(t.transfer.linkId);
+      });
       removeTxns(ids);
     } else if (!confirm(`Supprimer le compte « ${a.name} » ?`)) return;
     D.accounts = D.accounts.filter(x => x !== a);
@@ -448,6 +484,13 @@ function viewRegister(m, a) {
     if (!tr) return;
     const t = txn(tr.dataset.id);
     if (e.target.closest('[data-act=status]')) { toggleStatus(t); return; }
+    if (t.transfer && t.transfer.split) {
+      const parent = txn(t.transfer.linkId), pa = parent && acc(parent.accountId);
+      if (parent && confirm(`Ce virement fait partie d’une opération ventilée du compte « ${pa ? pa.name : '?'} ».\nOuvrir cette opération pour la modifier ?`)) {
+        UI.pendingEdit = parent.id; go('#/compte/' + parent.accountId);
+      }
+      return;
+    }
     REG.selected = t.id;
     $$('#reg-body tr.sel').forEach(x => x.classList.remove('sel'));
     tr.classList.add('sel');
@@ -456,6 +499,14 @@ function viewRegister(m, a) {
   };
   REG.selected = null;
   refreshRegister(true);
+  if (UI.pendingEdit) {
+    const t = txn(UI.pendingEdit); UI.pendingEdit = null;
+    if (t && t.accountId === a.id) {
+      REG.selected = t.id; REG.form.load(t); openEntryMobile();
+      const tr = $(`#reg-body tr[data-id="${t.id}"]`);
+      if (tr) { tr.classList.add('sel'); tr.scrollIntoView({ block: 'center' }); }
+    }
+  }
 }
 
 function openEntryMobile() { $('#entry').classList.add('open'); document.body.classList.add('entry-open'); }
@@ -653,7 +704,8 @@ function mountEntryForm(container, o) {
       f.num.value = src.num || ''; f.payee.value = src.payee || ''; f.memo.value = src.memo || '';
       f.amount.value = amtInput(Math.abs(src.amount));
       if (src.transfer) { f.xdir.value = src.amount < 0 ? 'to' : 'from'; f.xacc.value = src.transfer.accountId; }
-      else if (src.splits && src.splits.length > 1) st.splits = src.splits.map(s => ({ cat: s.cat, memo: s.memo || '', amount: s.amount * sign }));
+      else if (src.splits && src.splits.length > 1) st.splits = src.splits.map(s => ({ cat: s.cat, xfer: s.xfer, linkId: item ? s.linkId : undefined, memo: s.memo || '', amount: s.amount * sign }));
+      else if (src.splits && src.splits[0] && src.splits[0].xfer) st.splits = [{ cat: null, xfer: src.splits[0].xfer, linkId: item ? src.splits[0].linkId : undefined, memo: src.splits[0].memo || '', amount: src.splits[0].amount * sign }];
       else f.cat.value = src.splits && src.splits[0] && src.splits[0].cat ? catPath(src.splits[0].cat) : '';
       if (isSched) { f.freq.value = src.freq || 'month'; f.end.value = src.endDate || ''; }
     }
@@ -680,10 +732,19 @@ function mountEntryForm(container, o) {
     } else if (st.splits) {
       const total = st.splits.reduce((s, x) => s + x.amount, 0);
       if (total !== a) return msg(`La ventilation (${amt(total)}) ne correspond pas au montant (${amt(a)}).`);
-      base.splits = st.splits.map(s => ({ cat: s.cat, memo: s.memo, amount: sign * s.amount }));
+      if (st.splits.some(s => s.xfer === accountId)) return msg('Une ligne de ventilation ne peut pas être un virement vers le compte lui-même.');
+      base.splits = st.splits.map(s => { const o = { cat: s.xfer ? null : s.cat, memo: s.memo, amount: sign * s.amount }; if (s.xfer) { o.xfer = s.xfer; if (s.linkId) o.linkId = s.linkId; } return o; });
     } else {
       const txt = f.cat.value.trim();
       let c = null;
+      const xm = /^\[(.*)\]$/.exec(txt);
+      if (xm) {
+        // « [Compte] » dans la catégorie = virement, comme dans Money
+        const xa = accByName(xm[1]);
+        if (!xa || xa.id === accountId) return msg(`Compte « ${xm[1]} » introuvable pour le virement.`);
+        base.transfer = { accountId: xa.id };
+        return base;
+      }
       if (txt) {
         c = findCategory(txt, false);
         if (!c) {
@@ -703,7 +764,7 @@ function mountEntryForm(container, o) {
     if (isSched) {
       const s = st.item || { id: uid() };
       if (!st.item) D.schedules.push(s);
-      Object.assign(s, { accountId: base.accountId, payee: base.payee, memo: base.memo, num: base.num, amount: base.amount, splits: base.splits,
+      Object.assign(s, { accountId: base.accountId, payee: base.payee, memo: base.memo, num: base.num, amount: base.amount, splits: stripLinks(base.splits),
         transfer: base.transfer, freq: f.freq.value, nextDate: base.date, day: Number(base.date.slice(8)), endDate: f.end.value || null, active: true });
       if (s.endDate && s.nextDate > s.endDate) s.active = false;
     } else {
@@ -770,12 +831,12 @@ function mountEntryForm(container, o) {
 function splitDialog(f, st, after) {
   const total = parseAmount(f.amount.value);
   let rows = st.splits
-    ? st.splits.map(s => ({ cat: s.cat ? catPath(s.cat) : '', memo: s.memo || '', amount: s.amount }))
+    ? st.splits.map(s => ({ cat: splitLabel(s), memo: s.memo || '', amount: s.amount, xfer: s.xfer, linkId: s.linkId }))
     : [{ cat: f.cat.value.trim(), memo: '', amount: total }];
   rows.push({ cat: '', memo: '', amount: null });
   const d = openDialog(`<div class="dlg-form split-dlg">
     <h3>Ventilation de l’opération</h3>
-    <p class="muted small">Répartis le montant entre plusieurs catégories. Un montant négatif réduit le total (ex. remise).</p>
+    <p class="muted small">Répartis le montant entre plusieurs catégories. Un montant négatif réduit le total (ex. remise). Pour un virement vers un autre compte, choisis le compte entre crochets, ex. « [Livret A] ».</p>
     <div class="split-rows"></div>
     <button type="button" class="small-btn" data-s="add">+ Ajouter une ligne</button>
     <div class="split-tot"></div>
@@ -823,8 +884,19 @@ function splitDialog(f, st, after) {
       if (!used.length) { st.splits = null; f.cat.value = ''; after(); d.close(); return; }
       if (used.some(r => r.amount == null)) { alert('Chaque ligne doit avoir un montant.'); return; }
       const out = [];
+      const curId = f.account ? f.account.value : UI.accountId;
       for (const r of used) {
         let c = null;
+        const xm = /^\[(.*)\]$/.exec(r.cat.trim());
+        if (xm) {
+          const xa = accByName(xm[1]);
+          if (!xa) { alert(`Compte « ${xm[1]} » introuvable.`); return; }
+          if (xa.id === curId) { alert('Une ligne ne peut pas être un virement vers le compte lui-même.'); return; }
+          const o = { cat: null, xfer: xa.id, memo: r.memo.trim(), amount: r.amount };
+          if (r.linkId && r.xfer === xa.id) o.linkId = r.linkId;
+          out.push(o);
+          continue;
+        }
         if (r.cat.trim()) {
           c = findCategory(r.cat, false);
           if (!c) { if (!confirm(`La catégorie « ${r.cat.trim()} » n’existe pas. La créer ?`)) return; c = findCategory(r.cat, true); }
@@ -837,7 +909,7 @@ function splitDialog(f, st, after) {
         if (!confirm(`Le total ventilé (${amt(s2)}) diffère du montant de l’opération (${amt(total)}).\nRemplacer le montant de l’opération par ${amt(s2)} ?`)) return;
         f.amount.value = amtInput(s2);
       }
-      if (out.length === 1) { st.splits = null; after(); f.cat.value = out[0].cat ? catPath(out[0].cat) : ''; }
+      if (out.length === 1 && !out[0].xfer) { st.splits = null; after(); f.cat.value = out[0].cat ? catPath(out[0].cat) : ''; }
       else { st.splits = out; after(); }
       refreshLists();
       d.close();
@@ -1092,7 +1164,7 @@ function exportCSV(a) {
   lines.push([frDate(a.openingDate), '', 'Solde initial', '', '', '', '', n(bal), ''].map(q).join(';'));
   for (const t of list) {
     bal += t.amount;
-    const catTxt = t.splits && t.splits.length > 1 ? t.splits.map(s => `${s.cat ? catPath(s.cat) : '(sans)'} = ${n(Math.abs(s.amount))}`).join(' | ') : txnCatLabel(t);
+    const catTxt = t.splits && t.splits.length > 1 ? t.splits.map(s => `${splitLabel(s) || '(sans)'} = ${n(Math.abs(s.amount))}`).join(' | ') : txnCatLabel(t);
     lines.push([frDate(t.date), t.num, t.payee, catTxt, t.memo, t.amount < 0 ? n(-t.amount) : '', t.amount > 0 ? n(t.amount) : '', n(bal), t.status === 'R' ? 'R' : t.status === 'c' ? 'P' : ''].map(q).join(';'));
   }
   download(`${a.name.replace(/[^\w\-éèàêç ]/gi, '_')}-${todayISO()}.csv`, '\uFEFF' + lines.join('\r\n'), 'text/csv;charset=utf-8');
@@ -1167,7 +1239,6 @@ async function prepareImport(files) {
       ${stats.newAccounts.length ? `<br>Comptes créés : ${stats.newAccounts.map(esc).join(', ')}.` : ''}
       ${ph.length ? `</div><div class="notice warn"><b>Comptes créés uniquement à partir de virements</b> (ils n’étaient pas dans les fichiers importés) : ${ph.map(esc).join(', ')}.<br>
         Leur solde n’est pas fiable. Si ce sont des comptes à toi (par exemple des comptes clos dans Money), exporte-les aussi depuis Money et importe-les ; sinon, marque-les comme clos (bouton ⚙ du compte).` : ''}
-      ${stats.splitXfers ? `<br>${stats.splitXfers} ligne(s) de ventilation étaient des virements : classées dans la catégorie « Virements internes ».` : ''}
       ${stats.notes.map(n => '<br>' + esc(n)).join('')}
       <br>Vérifie les soldes de chaque compte par rapport à Money.</div>`;
   };
@@ -1187,6 +1258,14 @@ function importSection(sec, target, order, stats, frf, moneyName) {
     if (!pool.has(k)) pool.set(k, []);
     pool.get(k).push(t);
   }
+  // Cherche une contrepartie de virement déjà présente (tolérance d'arrondi de 2 centimes francs/euros)
+  const takeXfer = (date, amount, xId) => {
+    for (const d of [0, 1, -1, 2, -2]) {
+      const f = pool.get(keyOf(date, amount + d, xId));
+      if (f && f.length) return f.shift();
+    }
+    return null;
+  };
   let first = true;
   for (const r of sec.records) {
     const date = QIF.parseDate(r.date, order);
@@ -1214,14 +1293,11 @@ function importSection(sec, target, order, stats, frf, moneyName) {
     }
     // Compte en francs : Money enregistre les virements vers un compte en euros directement en euros
     if (frf && xAcc && !xAcc.frf) amount = raw;
-    const k = keyOf(date, amount, xAcc && xAcc.id, r.payee);
-    let found = pool.get(k);
-    // Virement entre un compte en francs et un compte en euros : tolérance d'arrondi de 2 centimes
-    for (let d = 1; xAcc && !(found && found.length) && d <= 2; d++) {
-      found = pool.get(keyOf(date, amount + d, xAcc.id)) || pool.get(keyOf(date, amount - d, xAcc.id));
-    }
-    if (found && found.length) {
-      const t = found.shift();
+    let t0 = null;
+    if (xAcc) t0 = takeXfer(date, amount, xAcc.id);
+    else { const f0 = pool.get(keyOf(date, amount, null, r.payee)); if (f0 && f0.length) t0 = f0.shift(); }
+    if (t0) {
+      const t = t0;
       if (t.transfer) { if (status) t.status = status; if (!t.num && r.num) t.num = r.num; if (!t.memo && r.memo) t.memo = r.memo; }
       stats.dup++;
       continue;
@@ -1229,14 +1305,24 @@ function importSection(sec, target, order, stats, frf, moneyName) {
     const base = { accountId: target.id, date, num: r.num || '', payee: r.payee || '', memo: r.memo || '', amount, splits: [], transfer: null };
     if (xAcc) base.transfer = { accountId: xAcc.id };
     else if (r.splits && r.splits.length) {
+      const strays = [];
       base.splits = r.splits.map(s => {
         const sc = (s.cat || '').trim();
         const sx = /^\[(.*)\]$/.exec(sc);
-        let c = null;
-        if (sx) { c = findCategory('Virements internes : ' + sx[1], true); stats.splitXfers++; }
-        else if (sc) c = findCategory(sc, true);
-        return { cat: c ? c.id : null, memo: s.memo || '', amount: conv(parseAmount(s.amount)) || 0 };
+        const rawS = parseAmount(s.amount) || 0;
+        if (sx && ![target.name, target.qifName, moneyName].some(n => n && baseName(n) === baseName(sx[1]))) {
+          let xa = accByName(sx[1]);
+          if (!xa) { xa = { id: uid(), name: sx[1].trim(), type: 'courant', opening: 0, openingDate: null, closed: false }; D.accounts.push(xa); stats.newAccounts.push(xa.name); stats.placeholders.push(xa.name); }
+          const sp = { cat: null, xfer: xa.id, memo: s.memo || '', amount: frf && !xa.frf ? rawS : conv(rawS) };
+          // L'autre compte, importé avant, a déjà créé sa contrepartie ici : on la reprend au lieu de la doubler
+          const stray = takeXfer(date, sp.amount, xa.id);
+          if (stray && !stray.transfer.split) { sp.linkId = stray.transfer.linkId; strays.push(stray.id); stats.dup++; }
+          return sp;
+        }
+        const c = sc ? findCategory(sc, true) : null;
+        return { cat: c ? c.id : null, memo: s.memo || '', amount: conv(rawS) };
       });
+      if (strays.length) removeTxns(strays);
       const diff = amount - base.splits.reduce((s, x) => s + x.amount, 0);
       if (diff && frf && Math.abs(diff) <= base.splits.length) {
         // Écart d'arrondi de la conversion : reporté sur la plus grosse ligne
