@@ -73,7 +73,7 @@ function openDialog(html, cls = '') {
 }
 
 /* ================= Constantes ================= */
-const APP_VERSION = '15';
+const APP_VERSION = '16';
 const ACC_TYPES = { courant: 'Compte courant', epargne: 'Épargne', carte: 'Carte de crédit', especes: 'Espèces', autre: 'Autre' };
 const FREQS = { week: 'Hebdomadaire', '2week': 'Toutes les 2 semaines', month: 'Mensuelle', '2month': 'Tous les 2 mois', quarter: 'Trimestrielle', semester: 'Semestrielle', year: 'Annuelle' };
 const FREQ_MONTHS = { month: 1, '2month': 2, quarter: 3, semester: 6, year: 12 };
@@ -1092,7 +1092,7 @@ function mountEntryForm(container, o) {
     </div>
     <div class="ef-grid">
       ${isSched ? `<label class="g-acc">Compte<select name="account">${accOpts}</select></label>` : ''}
-      <label class="g-date">${isSched ? 'Prochaine échéance' : 'Date'}<input type="date" name="date" required></label>
+      <label class="g-date">${isSched ? 'Prochaine échéance' : 'Date'}<span class="date-row"><input name="date" class="dtxt" inputmode="numeric" placeholder="jj/mm/aaaa" autocomplete="off" title="Saisis le jour et le mois (ex. 0512 ou 5/12) : l’année en cours est ajoutée. Touches + et − : jour suivant / précédent."><button type="button" class="date-pick" tabindex="-1" title="Calendrier">📅</button><input type="date" class="date-hidden" tabindex="-1" aria-hidden="true"></span></label>
       <label class="g-num">N°<input name="num" maxlength="20"></label>
       <label class="g-payee">Bénéficiaire<input name="payee" list="dl-payees"></label>
       <label class="g-cat only-cat">Catégorie<span class="cat-row"><input name="cat" list="dl-cats" placeholder="Catégorie : Sous-catégorie"><button type="button" class="ef-split">Ventiler…</button></span></label>
@@ -1140,12 +1140,12 @@ function mountEntryForm(container, o) {
     refreshXacc();
     if (!src) {
       st.kind = 'debit';
-      f.date.value = isSched ? todayISO() : (UI.lastDate || todayISO());
+      f.date.value = frDate(isSched ? todayISO() : (UI.lastDate || todayISO()));
       if (isSched) f.freq.value = 'month';
     } else {
       st.kind = src.transfer ? 'transfer' : src.amount > 0 ? 'credit' : 'debit';
       const sign = src.amount < 0 ? -1 : 1;
-      f.date.value = isSched ? (src.nextDate || src.date) : src.date;
+      f.date.value = frDate(isSched ? (src.nextDate || src.date) : src.date);
       f.num.value = src.num || ''; f.payee.value = src.payee || ''; f.memo.value = src.memo || '';
       f.amount.value = amtInput(Math.abs(src.amount));
       if (src.transfer) { f.xdir.value = src.amount < 0 ? 'to' : 'from'; f.xacc.value = src.transfer.accountId; }
@@ -1165,12 +1165,13 @@ function mountEntryForm(container, o) {
   function collect() {
     const accountId = curAcc();
     if (!accountId) return msg('Choisis un compte.');
-    if (!f.date.value) return msg('Date manquante.');
+    const dateISO = parseFrDate(f.date.value);
+    if (!dateISO) return msg('Date invalide : saisis-la sous la forme jj/mm/aaaa (ex. 05/12/2026), ou seulement jj/mm.');
     const a = parseAmount(f.amount.value);
     if (a === null) return msg('Montant invalide.');
     const sign = st.kind === 'debit' ? -1 : st.kind === 'credit' ? 1 : (f.xdir.value === 'to' ? -1 : 1);
     const amount = sign * a;
-    const base = { accountId, date: f.date.value, num: f.num.value.trim(), payee: f.payee.value.trim(), memo: f.memo.value.trim(), amount, splits: [], transfer: null };
+    const base = { accountId, date: dateISO, num: f.num.value.trim(), payee: f.payee.value.trim(), memo: f.memo.value.trim(), amount, splits: [], transfer: null };
     if (st.kind === 'transfer') {
       if (!f.xacc.value || f.xacc.value === accountId) return msg('Choisis le compte du virement.');
       base.transfer = { accountId: f.xacc.value };
@@ -1251,7 +1252,34 @@ function mountEntryForm(container, o) {
       });
     }
   };
-  f.addEventListener('keydown', e => { if (e.key === 'Escape' && o.onClose) o.onClose(); });
+  f.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && o.onClose) o.onClose();
+    // Ctrl+Tab : champ précédent (comme Maj+Tab), quand le navigateur laisse passer ce raccourci
+    if (e.key === 'Tab' && e.ctrlKey) {
+      const els = $$('input:not([type=hidden]):not([tabindex="-1"]), select, button:not([tabindex="-1"])', f).filter(x => x.offsetParent && !x.disabled);
+      const i = els.indexOf(document.activeElement);
+      if (i > 0) { e.preventDefault(); els[i - 1].focus(); }
+    }
+  });
+  // ---- Date : saisie au clavier, année en cours ajoutée d'office, + / − pour changer de jour
+  const normDate = () => { const iso = parseFrDate(f.date.value); if (iso) f.date.value = frDate(iso); return iso; };
+  f.date.addEventListener('blur', normDate);
+  f.date.addEventListener('keydown', e => {
+    if (e.key === '+' || e.key === '-' || e.key === 'Add' || e.key === 'Subtract') {
+      e.preventDefault();
+      const iso = parseFrDate(f.date.value) || todayISO();
+      f.date.value = frDate(addDaysISO(iso, e.key === '+' || e.key === 'Add' ? 1 : -1));
+    } else if (e.key === 'Enter') normDate();
+  });
+  const dh = $('.date-hidden', f);
+  $('.date-pick', f).onclick = () => {
+    dh.value = parseFrDate(f.date.value) || todayISO();
+    try { dh.showPicker(); } catch (err) { dh.focus(); dh.click(); }
+  };
+  dh.onchange = () => { if (dh.value) { f.date.value = frDate(dh.value); f.num.focus(); } };
+  // ---- Tab complète le bénéficiaire et la catégorie avec la première proposition
+  completeOnTab(f.payee, () => $$('#dl-payees option').map(o => o.value));
+  completeOnTab(f.cat, () => $$('#dl-cats option').map(o => o.value));
   if (f.account) f.account.onchange = refreshXacc;
 
   // Bénéficiaire connu : reprise de la dernière opération (catégorie, montant…)
@@ -1271,6 +1299,45 @@ function mountEntryForm(container, o) {
 
   load(o.item || null, o.prefill || null);
   return { load, form: f };
+}
+
+/** Date saisie librement (05/12/2026, 5/12, 0512, 05.12.26…) → AAAA-MM-JJ. Sans année : l’année en cours. */
+function parseFrDate(txt) {
+  const v = String(txt || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
+  let parts = v.split(/[^0-9]+/).filter(Boolean);
+  if (parts.length === 1) {
+    const d = parts[0];
+    if (d.length <= 2) parts = [d];
+    else if (d.length <= 4) parts = [d.slice(0, d.length - 2), d.slice(-2)];
+    else if (d.length === 6) parts = [d.slice(0, 2), d.slice(2, 4), d.slice(4)];
+    else if (d.length === 8) parts = [d.slice(0, 2), d.slice(2, 4), d.slice(4)];
+    else return null;
+  }
+  if (!parts.length || parts.length > 3) return null;
+  const now = new Date();
+  const day = Number(parts[0]), month = parts[1] ? Number(parts[1]) : now.getMonth() + 1;
+  let year = parts[2] ? Number(parts[2]) : now.getFullYear();
+  if (parts[2] && parts[2].length <= 2) year += year > 60 ? 1900 : 2000;
+  const dt = new Date(year, month - 1, day);
+  if (dt.getFullYear() !== year || dt.getMonth() !== month - 1 || dt.getDate() !== day) return null;
+  return isoOf(dt);
+}
+
+/** Touche Tab dans un champ à liste de propositions : reprend la première proposition qui correspond. */
+function completeOnTab(input, options) {
+  input.addEventListener('keydown', e => {
+    if (e.key !== 'Tab' || e.shiftKey || e.ctrlKey) return;
+    const v = normName(input.value);
+    if (!v) return;
+    const list = options();
+    const exact = list.find(o => normName(o) === v);
+    if (exact) { input.value = exact; return; }
+    const pick = list.find(o => normName(o).startsWith(v))
+      || list.find(o => normName(o).split(/\s*:\s*/).some(seg => seg.startsWith(v)))
+      || list.find(o => normName(o).includes(v));
+    if (pick) input.value = pick;
+  });
 }
 
 /* ---- Ventilation ---- */
@@ -1503,7 +1570,7 @@ function viewCategories(m) {
 function viewCatDetail(m, c) {
   const ids = new Set([c.id, ...D.categories.filter(x => x.parentId === c.id).map(x => x.id)]);
   const lines = [];
-  for (const t of D.transactions) for (const sp of t.splits || []) if (sp.cat && ids.has(sp.cat)) lines.push({ t, sp });
+  for (const t of D.transactions) for (const sp of t.splits || []) if (sp.cat && ids.has(sp.cat) && sp.amount !== 0) lines.push({ t, sp });
   lines.sort((a, b) => byDate(b.t, a.t));
   const years = [...new Set(lines.map(l => l.t.date.slice(0, 4)))].sort().reverse();
   const P = UI.catPeriod || 'all';
