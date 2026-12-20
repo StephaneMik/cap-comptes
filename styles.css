@@ -242,3 +242,13 @@ table.list .acts button { margin-left: 4px; }
 }
 
 .app-version { font-size: 11px; color: var(--muted); padding: 18px 14px 0; }
+
+.cat-search { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 4px 0; }
+.cat-search input { width: 100%; font-size: 15px; padding: 9px 12px; }
+.cat-item a.cat-name { color: var(--text); text-decoration: none; }
+.cat-item a.cat-name:hover { color: var(--blue); text-decoration: underline; }
+.cd-sum { display: flex; gap: 24px; flex-wrap: wrap; align-items: flex-start; }
+.cd-subs { flex: 1; min-width: 240px; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 4px 20px; font-size: 13px; }
+.cd-subs div { display: flex; justify-content: space-between; gap: 10px; border-bottom: 1px dotted var(--line); padding: 2px 0; }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover { background: var(--blue-l); }

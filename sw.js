@@ -1,5 +1,5 @@
 /* Fonctionnement hors ligne : l'application est conservée sur l'appareil. */
-const CACHE = 'cap-comptes-v7';
+const CACHE = 'cap-comptes-v8';
 const ASSETS = ['./', 'index.html', 'styles.css', 'app.js', 'qif.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS))); self.skipWaiting(); });
 self.addEventListener('activate', e => {

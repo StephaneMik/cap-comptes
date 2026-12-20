@@ -73,7 +73,7 @@ function openDialog(html, cls = '') {
 }
 
 /* ================= Constantes ================= */
-const APP_VERSION = '7';
+const APP_VERSION = '8';
 const ACC_TYPES = { courant: 'Compte courant', epargne: 'Épargne', carte: 'Carte de crédit', especes: 'Espèces', autre: 'Autre' };
 const FREQS = { week: 'Hebdomadaire', '2week': 'Toutes les 2 semaines', month: 'Mensuelle', '2month': 'Tous les 2 mois', quarter: 'Trimestrielle', semester: 'Semestrielle', year: 'Annuelle' };
 const FREQ_MONTHS = { month: 1, '2month': 2, quarter: 3, semester: 6, year: 12 };
@@ -288,8 +288,10 @@ const dueSchedules = () => D.schedules.filter(s => s.active !== false && s.nextD
 function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
 function route() {
   const [v, id] = location.hash.replace(/^#\/?/, '').split('/');
-  UI.view = { compte: 'register', echeancier: 'schedules', categories: 'categories', outils: 'tools' }[v] || 'home';
+  UI.view = { compte: 'register', echeancier: 'schedules', categories: 'categories', categorie: 'catdetail', outils: 'tools' }[v] || 'home';
   UI.accountId = v === 'compte' ? id : null;
+  UI.catId = v === 'categorie' ? id : null;
+  if (UI.view === 'catdetail' && !cat(UI.catId)) UI.view = 'categories';
   if (UI.view === 'register' && !acc(UI.accountId)) UI.view = 'home';
   if (UI.rec && UI.rec.accountId !== UI.accountId) UI.rec = null;
   document.body.classList.remove('nav-open');
@@ -304,9 +306,10 @@ function render() {
   if (UI.view === 'register') viewRegister(m, acc(UI.accountId));
   else if (UI.view === 'schedules') viewSchedules(m);
   else if (UI.view === 'categories') viewCategories(m);
+  else if (UI.view === 'catdetail') viewCatDetail(m, cat(UI.catId));
   else if (UI.view === 'tools') viewTools(m);
   else viewHome(m);
-  $('#top-title').textContent = UI.view === 'register' ? acc(UI.accountId).name : { home: 'Accueil', schedules: 'Échéancier', categories: 'Catégories', tools: 'Import et sauvegarde' }[UI.view];
+  $('#top-title').textContent = UI.view === 'register' ? acc(UI.accountId).name : { home: 'Accueil', schedules: 'Échéancier', categories: 'Catégories', catdetail: 'Catégorie', tools: 'Import et sauvegarde' }[UI.view];
 }
 
 function refreshLists() {
@@ -327,7 +330,7 @@ function renderSidebar() {
   const mine = open.filter(a => !a.excluded), others = open.filter(a => a.excluded);
   $('#acc-list').innerHTML = (mine.map(link).join('') || '<p class="muted small pad">Aucun compte</p>') +
     (others.length ? '<div class="side-section">Comptes de tiers</div>' + others.map(link).join('') : '');
-  $$('#sidebar [data-view]').forEach(el => el.classList.toggle('active', el.dataset.view === UI.view));
+  $$('#sidebar [data-view]').forEach(el => el.classList.toggle('active', el.dataset.view === (UI.view === 'catdetail' ? 'categories' : UI.view)));
   $('#due-badge').textContent = due || '';
   $('#due-badge').hidden = !due;
 }
@@ -999,10 +1002,28 @@ function viewCategories(m) {
   m.innerHTML = `<div class="page">
     <div class="home-head"><div><h2>Catégories</h2><p class="muted small">Deux niveaux : catégorie et sous-catégorie. Le nombre indique les opérations qui l’utilisent.</p></div>
       <div class="row-btns"><button data-a="clean">Supprimer les inutilisées</button><button class="primary" data-a="new">+ Nouvelle catégorie</button></div></div>
-    <div class="card cat-list">${cats.map(c => `<div class="cat-item ${c.parentId ? 'sub' : 'parent'}" data-id="${c.id}">
-      <span class="cat-name">${esc(c.name)}</span><span class="muted small">${u[c.id] || ''}</span>
+    <div class="cat-search"><input type="search" id="cat-search" placeholder="Rechercher une catégorie ou sous-catégorie…" value="${esc(UI.catSearch || '')}"></div>
+    <div class="card cat-list">${cats.map(c => `<div class="cat-item ${c.parentId ? 'sub' : 'parent'}" data-id="${c.id}" data-parent="${c.parentId || ''}">
+      <a class="cat-name" href="#/categorie/${c.id}" title="Voir les opérations">${esc(c.name)}</a><span class="muted small">${u[c.id] || ''}</span>
       <span class="acts">${c.parentId ? '' : '<button data-a="sub" class="small-btn" title="Ajouter une sous-catégorie">+ Sous-cat.</button>'}<button data-a="ren" class="small-btn">Renommer</button><button data-a="move" class="small-btn">Déplacer</button><button data-a="del" class="small-btn danger">Supprimer</button></span>
-    </div>`).join('')}</div></div>`;
+    </div>`).join('')}<p class="muted small pad" id="cat-none" hidden>Aucune catégorie ne correspond.</p></div></div>`;
+  const filter = () => {
+    const q = normName(UI.catSearch || '');
+    const items = $$('.cat-item', m);
+    const hit = new Set();
+    for (const el of items) {
+      const c = cat(el.dataset.id);
+      if (!q || normName(c.name).includes(q)) { hit.add(c.id); if (c.parentId) hit.add(c.parentId); }
+    }
+    // Une catégorie principale trouvée affiche aussi ses sous-catégories
+    if (q) for (const el of items) { const pid = el.dataset.parent; if (pid && hit.has(pid) && normName(cat(pid).name).includes(q)) hit.add(el.dataset.id); }
+    items.forEach(el => { el.hidden = !hit.has(el.dataset.id); });
+    $('#cat-none').hidden = hit.size > 0;
+  };
+  const cs = $('#cat-search');
+  cs.oninput = () => { UI.catSearch = cs.value; filter(); };
+  filter();
+  if (!matchMedia('(max-width: 820px)').matches) cs.focus();
   m.onclick = e => {
     const b = e.target.closest('[data-a]');
     if (!b) return;
@@ -1033,6 +1054,55 @@ function viewCategories(m) {
       persist(); render();
     }
   };
+}
+
+/* ---- Détail d'une catégorie : toutes ses opérations, tous comptes confondus ---- */
+function viewCatDetail(m, c) {
+  const ids = new Set([c.id, ...D.categories.filter(x => x.parentId === c.id).map(x => x.id)]);
+  const lines = [];
+  for (const t of D.transactions) for (const sp of t.splits || []) if (sp.cat && ids.has(sp.cat)) lines.push({ t, sp });
+  lines.sort((a, b) => byDate(b.t, a.t));
+  const years = [...new Set(lines.map(l => l.t.date.slice(0, 4)))].sort().reverse();
+  const P = UI.catPeriod || 'all';
+  const usedAcc = [...new Set(lines.map(l => l.t.accountId))].map(acc).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+  m.innerHTML = `<div class="page">
+    <div class="home-head"><div><a href="#/categories" class="small">← Toutes les catégories</a><h2>${esc(catPath(c.id))}</h2>
+      ${ids.size > 1 ? `<p class="muted small">Y compris ses ${ids.size - 1} sous-catégorie(s).</p>` : ''}</div>
+      <div class="row-btns">
+        <select id="cd-period"><option value="all">Toutes les dates</option><option value="12m">12 derniers mois</option>${years.map(y => `<option value="${y}">${y}</option>`).join('')}</select>
+        <select id="cd-acc"><option value="">Tous les comptes</option>${usedAcc.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select>
+      </div></div>
+    <div id="cd-sum"></div>
+    <div class="card table-card"><table class="list cd-tbl"><thead><tr><th>Date</th><th>Compte</th><th>Bénéficiaire</th>${ids.size > 1 ? '<th>Sous-catégorie</th>' : ''}<th class="num">Montant</th></tr></thead><tbody id="cd-body"></tbody></table></div>
+  </div>`;
+  $('#cd-period').value = years.includes(P) || P === '12m' ? P : 'all';
+  $('#cd-acc').value = UI.catAcc && usedAcc.some(a => a.id === UI.catAcc) ? UI.catAcc : '';
+  const draw = () => {
+    const per = $('#cd-period').value, ac = $('#cd-acc').value;
+    const from = per === '12m' ? addMonthsISO(todayISO(), -12) : null;
+    const shown = lines.filter(({ t }) => (per === 'all' || (per === '12m' ? t.date >= from : t.date.startsWith(per))) && (!ac || t.accountId === ac));
+    const total = shown.reduce((s, l) => s + l.sp.amount, 0);
+    const bySub = {};
+    if (ids.size > 1) shown.forEach(l => { bySub[l.sp.cat] = (bySub[l.sp.cat] || 0) + l.sp.amount; });
+    $('#cd-sum').innerHTML = `<div class="card cd-sum"><div><div class="muted small">${shown.length} opération(s)</div><div class="big ${total < 0 ? 'neg' : 'pos'}">${money(total)}</div></div>
+      ${ids.size > 1 ? `<div class="cd-subs">${Object.entries(bySub).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).map(([k, v]) => `<div><span>${esc(k === c.id ? '(sans sous-catégorie)' : cat(k).name)}</span><b class="${v < 0 ? 'neg' : 'pos'}">${money(v)}</b></div>`).join('')}</div>` : ''}</div>`;
+    $('#cd-body').innerHTML = shown.slice(0, 3000).map(({ t, sp }) => `<tr data-id="${t.id}" class="clickable">
+      <td data-l="Date">${frDate(t.date)}</td><td data-l="Compte">${esc((acc(t.accountId) || {}).name || '?')}</td>
+      <td data-l="Bénéficiaire">${esc(t.payee)}${sp.memo || t.memo ? `<div class="memo">${esc(sp.memo || t.memo)}</div>` : ''}${t.splits.length > 1 ? '<div class="memo">(ligne d’une opération ventilée)</div>' : ''}</td>
+      ${ids.size > 1 ? `<td data-l="Sous-catégorie">${sp.cat === c.id ? '' : esc(cat(sp.cat).name)}</td>` : ''}
+      <td data-l="Montant" class="num ${sp.amount < 0 ? 'neg' : 'pos'}">${money(sp.amount)}</td></tr>`).join('') +
+      (shown.length > 3000 ? `<tr><td colspan="5" class="muted small">Seules les 3 000 opérations les plus récentes sont affichées : choisis une année pour voir les autres.</td></tr>` : '') +
+      (!shown.length ? '<tr><td colspan="5" class="muted">Aucune opération.</td></tr>' : '');
+  };
+  $('#cd-period').onchange = e => { UI.catPeriod = e.target.value; draw(); };
+  $('#cd-acc').onchange = e => { UI.catAcc = e.target.value; draw(); };
+  $('#cd-body').onclick = e => {
+    const tr = e.target.closest('tr[data-id]');
+    if (!tr) return;
+    const t = txn(tr.dataset.id);
+    UI.pendingEdit = t.id; UI.period = 'all'; go('#/compte/' + t.accountId);
+  };
+  draw();
 }
 
 function catOptions(excludeId) {
