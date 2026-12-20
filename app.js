@@ -73,7 +73,7 @@ function openDialog(html, cls = '') {
 }
 
 /* ================= Constantes ================= */
-const APP_VERSION = '18';
+const APP_VERSION = '19';
 const ACC_TYPES = { courant: 'Compte courant', epargne: 'Épargne', carte: 'Carte de crédit', especes: 'Espèces', autre: 'Autre' };
 const FREQS = { week: 'Hebdomadaire', '2week': 'Toutes les 2 semaines', month: 'Mensuelle', '2month': 'Tous les 2 mois', quarter: 'Trimestrielle', semester: 'Semestrielle', year: 'Annuelle' };
 const FREQ_MONTHS = { month: 1, '2month': 2, quarter: 3, semester: 6, year: 12 };
@@ -1125,6 +1125,7 @@ function mountEntryForm(container, o) {
     $$('.ef-tabs button', f).forEach(b => b.classList.toggle('on', b.dataset.kind === st.kind));
     f.classList.toggle('k-xfer', st.kind === 'transfer');
     f.classList.toggle('k-credit', st.kind === 'credit');
+    const pd = $(`#dl-pf-${o.mode}`, f); if (pd) pd.innerHTML = '';
   }
   function applySplitUI() {
     const n = st.splits ? st.splits.length : 0;
@@ -1231,7 +1232,12 @@ function mountEntryForm(container, o) {
   f.onclick = e => {
     const b = e.target.closest('button');
     if (!b) return;
-    if (b.dataset.kind) { st.kind = b.dataset.kind; applyKind(); return; }
+    if (b.dataset.kind) {
+      st.kind = b.dataset.kind; applyKind();
+      // Passage en Virement : un bénéficiaire qui n'est pas un compte est retiré
+      if (st.kind === 'transfer' && f.payee.value && !accByName(f.payee.value.trim())) f.payee.value = '';
+      return;
+    }
     if (b.classList.contains('ef-split')) { splitDialog(f, st, applySplitUI); return; }
     if (b.classList.contains('ef-new')) { if (isSched && o.onClose) { o.onClose(); return; } REG.selected = null; $$('#reg-body tr.sel').forEach(x => x.classList.remove('sel')); load(null); focusDate(); return; }
     if (b.classList.contains('ef-close')) { if (o.onClose) o.onClose(); return; }
@@ -1302,14 +1308,28 @@ function mountEntryForm(container, o) {
   // ---- Tab complète le bénéficiaire et la catégorie avec la première proposition
   // Bénéficiaire : seules les propositions qui COMMENCENT par le texte saisi
   const pdl = $(`#dl-pf-${o.mode}`, f);
-  const prefixPayees = () => { const v = normName(f.payee.value); return v ? PAYEES.filter(x => x.k.startsWith(v)).map(x => x.p) : []; };
-  f.payee.addEventListener('input', () => { pdl.innerHTML = prefixPayees().slice(0, 60).map(p => `<option value="${esc(p)}">`).join(''); });
+  // En mode Virement, seuls tes comptes sont proposés (un virement va de compte à compte)
+  const xferAccounts = () => sortedAccounts().filter(a => !a.closed && a.id !== curAcc()).map(a => a.name);
+  const prefixPayees = () => {
+    const v = normName(f.payee.value);
+    if (st.kind === 'transfer') return xferAccounts().filter(n => !v || normName(n).startsWith(v));
+    return v ? PAYEES.filter(x => x.k.startsWith(v)).map(x => x.p) : [];
+  };
+  const fillPayeeList = () => { pdl.innerHTML = prefixPayees().slice(0, 60).map(p => `<option value="${esc(p)}">`).join(''); };
+  f.payee.addEventListener('input', fillPayeeList);
+  f.payee.addEventListener('focus', () => { if (st.kind === 'transfer') fillPayeeList(); });
   completeOnTab(f.payee, prefixPayees);
   completeOnTab(f.cat, () => $$('#dl-cats option').map(o => o.value));
   if (f.account) f.account.onchange = refreshXacc;
 
   // Bénéficiaire connu : reprise de la dernière opération (catégorie, montant…)
   f.payee.addEventListener('change', () => {
+    if (st.kind === 'transfer') {
+      // Nom d'un compte choisi comme bénéficiaire : il devient le compte du virement
+      const xa = accByName(f.payee.value.trim());
+      if (xa && xa.id !== curAcc()) { refreshXacc(); f.xacc.value = xa.id; }
+      return;
+    }
     if (st.item || f.amount.value.trim()) return;
     const p = f.payee.value.trim().toLowerCase();
     if (!p) return;
