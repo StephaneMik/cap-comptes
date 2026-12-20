@@ -1,0 +1,1195 @@
+'use strict';
+/* Cap Comptes — gestion de comptes personnels. Données stockées uniquement sur l'appareil. */
+
+/* ================= Utilitaires ================= */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
+const clone = o => JSON.parse(JSON.stringify(o));
+const EUR = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' });
+const NUM = new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const money = c => EUR.format((c || 0) / 100);
+const amt = c => NUM.format((c || 0) / 100);
+const amtInput = c => (c == null ? '' : (c / 100).toFixed(2).replace('.', ','));
+
+/** Montant saisi (« 1 234,56 », « -12.5 », « 1,234.56 ») → centimes, ou null. */
+function parseAmount(input) {
+  let s = String(input ?? '').trim().replace(/[\s\u00a0\u202f€]/g, '');
+  if (!s) return null;
+  let neg = false;
+  if (/^\(.*\)$/.test(s)) { neg = true; s = s.slice(1, -1); }
+  if (s[0] === '-') { neg = !neg; s = s.slice(1); } else if (s[0] === '+') s = s.slice(1);
+  const commas = (s.match(/,/g) || []).length, dots = (s.match(/\./g) || []).length;
+  if (commas && dots) {
+    const dec = s.lastIndexOf(',') > s.lastIndexOf('.') ? ',' : '.';
+    s = s.split(dec === ',' ? '.' : ',').join('').replace(dec, '.');
+  } else if (commas) {
+    s = commas > 1 ? s.split(',').join('') : s.replace(',', '.');
+  } else if (dots > 1) s = s.split('.').join('');
+  if (!/^\d*\.?\d*$/.test(s) || s === '' || s === '.') return null;
+  const v = Math.round(parseFloat(s) * 100);
+  return neg ? -v : v;
+}
+
+const isoOf = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const todayISO = () => isoOf(new Date());
+const frDate = iso => { if (!iso) return ''; const [y, m, d] = iso.split('-'); return `${d}/${m}/${y}`; };
+function addDaysISO(iso, n) { const [y, m, d] = iso.split('-').map(Number); return isoOf(new Date(y, m - 1, d + n)); }
+function addMonthsISO(iso, n, day) {
+  const [y, m, d] = iso.split('-').map(Number);
+  const total = (m - 1) + n, ny = y + Math.floor(total / 12), nm = ((total % 12) + 12) % 12;
+  const last = new Date(ny, nm + 1, 0).getDate();
+  return `${ny}-${String(nm + 1).padStart(2, '0')}-${String(Math.min(day || d, last)).padStart(2, '0')}`;
+}
+const byDate = (a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.seq || 0) - (b.seq || 0));
+
+function download(filename, content, type) {
+  const blob = content instanceof Blob ? content : new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function toast(msg) {
+  const t = document.createElement('div');
+  t.className = 'toast'; t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(() => t.classList.add('out'), 2600);
+  setTimeout(() => t.remove(), 3200);
+}
+
+function openDialog(html, cls = '') {
+  const d = document.createElement('dialog');
+  d.className = cls;
+  d.innerHTML = html;
+  document.body.appendChild(d);
+  d.addEventListener('close', () => d.remove());
+  d.addEventListener('click', e => { if (e.target.closest('[data-close]')) d.close(); });
+  d.showModal();
+  return d;
+}
+
+/* ================= Constantes ================= */
+const ACC_TYPES = { courant: 'Compte courant', epargne: 'Épargne', carte: 'Carte de crédit', especes: 'Espèces', autre: 'Autre' };
+const FREQS = { week: 'Hebdomadaire', '2week': 'Toutes les 2 semaines', month: 'Mensuelle', '2month': 'Tous les 2 mois', quarter: 'Trimestrielle', semester: 'Semestrielle', year: 'Annuelle' };
+const FREQ_MONTHS = { month: 1, '2month': 2, quarter: 3, semester: 6, year: 12 };
+const DEFAULT_CATS = {
+  'Alimentation': ['Courses', 'Restaurant'],
+  'Logement': ['Loyer ou crédit', 'Électricité', 'Gaz', 'Eau', 'Entretien', 'Équipement'],
+  'Assurances': ['Habitation', 'Automobile', 'Santé'],
+  'Automobile': ['Carburant', 'Entretien', 'Péage et parking'],
+  'Santé': ['Médecin', 'Pharmacie', 'Mutuelle'],
+  'Télécom': ['Internet', 'Mobile'],
+  'Impôts': ['Impôt sur le revenu', 'Taxe foncière'],
+  'Loisirs': ['Sorties', 'Vacances'],
+  'Habillement': [],
+  'Frais bancaires': [],
+  'Cadeaux': [],
+  'Divers': [],
+  'Salaire': [],
+  'Revenus divers': ['Remboursements', 'Intérêts'],
+};
+
+/* ================= Données ================= */
+let D = null;
+const UI = { view: 'home', accountId: null, period: '12m', search: '', rec: null, lastDate: null, showClosed: false };
+
+function emptyData() {
+  return { app: 'cap-comptes', schema: 1, seq: 0, accounts: [], categories: [], transactions: [], schedules: [], settings: { lastBackup: null }, updatedAt: null };
+}
+
+const IDB = {
+  _db: null,
+  open() {
+    if (this._db) return Promise.resolve(this._db);
+    return new Promise((res, rej) => {
+      const r = indexedDB.open('cap-comptes', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv');
+      r.onsuccess = () => { this._db = r.result; res(r.result); };
+      r.onerror = () => rej(r.error);
+    });
+  },
+  async get(k) {
+    const db = await this.open();
+    return new Promise((res, rej) => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+  },
+  async set(k, v) {
+    const db = await this.open();
+    return new Promise((res, rej) => {
+      const tx = db.transaction('kv', 'readwrite');
+      tx.objectStore('kv').put(v, k);
+      tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error);
+    });
+  },
+};
+
+let saving = Promise.resolve();
+function persist() {
+  D.updatedAt = new Date().toISOString();
+  const snapshot = clone(D);
+  saving = saving.then(() => IDB.set('data', snapshot)).catch(e => alert("Erreur d'enregistrement : " + e.message));
+  return saving;
+}
+
+async function loadData() {
+  try { D = await IDB.get('data'); } catch (e) { console.error(e); }
+  if (!D) {
+    D = emptyData();
+    for (const [p, subs] of Object.entries(DEFAULT_CATS)) {
+      const pc = findCategory(p, true);
+      subs.forEach(s => findCategory(p + ' : ' + s, true));
+      void pc;
+    }
+    await persist();
+  }
+  D.settings = D.settings || {};
+  D.schedules = D.schedules || [];
+}
+
+const acc = id => D.accounts.find(a => a.id === id);
+const cat = id => D.categories.find(c => c.id === id);
+const txn = id => D.transactions.find(t => t.id === id);
+const sched = id => D.schedules.find(s => s.id === id);
+const accByName = n => D.accounts.find(a => a.name.toLowerCase() === String(n).trim().toLowerCase());
+
+function catPath(id) {
+  const c = cat(id);
+  if (!c) return '';
+  const p = c.parentId && cat(c.parentId);
+  return p ? `${p.name} : ${c.name}` : c.name;
+}
+
+/** Trouve (ou crée) une catégorie à partir de « Parent : Sous-catégorie ». */
+function findCategory(path, create) {
+  let parts = String(path).split(':').map(s => s.trim()).filter(Boolean);
+  if (!parts.length) return null;
+  if (parts.length > 2) parts = [parts[0], parts.slice(1).join(' - ')];
+  let parent = null;
+  for (const name of parts) {
+    const pid = parent ? parent.id : null;
+    let c = D.categories.find(x => (x.parentId || null) === pid && x.name.toLowerCase() === name.toLowerCase());
+    if (!c) {
+      if (!create) return null;
+      c = { id: uid(), name, parentId: pid };
+      D.categories.push(c);
+    }
+    parent = c;
+  }
+  return parent;
+}
+
+function sortedCategories() {
+  const parents = D.categories.filter(c => !c.parentId).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+  const out = [];
+  for (const p of parents) {
+    out.push(p);
+    D.categories.filter(c => c.parentId === p.id).sort((a, b) => a.name.localeCompare(b.name, 'fr')).forEach(c => out.push(c));
+  }
+  return out;
+}
+
+function txnCatLabel(t) {
+  if (t.transfer) {
+    const a = acc(t.transfer.accountId);
+    return (t.amount < 0 ? 'Virement vers ' : 'Virement de ') + (a ? a.name : '?');
+  }
+  if (t.splits && t.splits.length > 1) return `Ventilée (${t.splits.length} lignes)`;
+  if (t.splits && t.splits[0] && t.splits[0].cat) return catPath(t.splits[0].cat);
+  return '';
+}
+
+function accountStats(a) {
+  const td = todayISO();
+  let cur = a.opening || 0, fin = cur, rec = cur, cleared = cur;
+  for (const t of D.transactions) {
+    if (t.accountId !== a.id) continue;
+    fin += t.amount;
+    if (t.date <= td) cur += t.amount;
+    if (t.status === 'R') rec += t.amount;
+    if (t.status) cleared += t.amount;
+  }
+  return { cur, fin, rec, cleared };
+}
+
+/** Crée ou met à jour une opération, avec sa contrepartie s'il s'agit d'un virement. */
+function saveTxn(base, existing) {
+  let t = existing;
+  if (!t) { t = { id: uid(), seq: ++D.seq, status: '' }; D.transactions.push(t); }
+  const oldLink = t.transfer && t.transfer.linkId;
+  Object.assign(t, base);
+  if (t.transfer) {
+    let cp = oldLink && txn(oldLink);
+    if (!cp) { cp = { id: uid(), seq: ++D.seq, status: '', num: '' }; D.transactions.push(cp); }
+    Object.assign(cp, { accountId: t.transfer.accountId, date: t.date, payee: t.payee, memo: t.memo, amount: -t.amount, splits: [], transfer: { accountId: t.accountId, linkId: t.id } });
+    t.transfer = { accountId: t.transfer.accountId, linkId: cp.id };
+  } else if (oldLink) removeTxns([oldLink]);
+  return t;
+}
+function removeTxns(ids) { const s = new Set(ids); D.transactions = D.transactions.filter(t => !s.has(t.id)); }
+function deleteTxn(t) { removeTxns([t.id, t.transfer && t.transfer.linkId].filter(Boolean)); }
+
+/* ---- Opérations périodiques ---- */
+function nextDateOf(s) {
+  if (s.freq === 'week') return addDaysISO(s.nextDate, 7);
+  if (s.freq === '2week') return addDaysISO(s.nextDate, 14);
+  return addMonthsISO(s.nextDate, FREQ_MONTHS[s.freq] || 1, s.day);
+}
+function advanceSchedule(s) {
+  s.nextDate = nextDateOf(s);
+  if (s.endDate && s.nextDate > s.endDate) s.active = false;
+}
+function scheduleBase(s) {
+  return { accountId: s.accountId, date: s.nextDate, num: s.num || '', payee: s.payee || '', memo: s.memo || '', amount: s.amount, splits: clone(s.splits || []), transfer: s.transfer ? { accountId: s.transfer.accountId } : null };
+}
+function postSchedule(s) { saveTxn(scheduleBase(s), null); advanceSchedule(s); }
+const dueSchedules = () => D.schedules.filter(s => s.active !== false && s.nextDate <= todayISO()).sort((a, b) => a.nextDate.localeCompare(b.nextDate));
+
+/* ================= Navigation ================= */
+function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
+function route() {
+  const [v, id] = location.hash.replace(/^#\/?/, '').split('/');
+  UI.view = { compte: 'register', echeancier: 'schedules', categories: 'categories', outils: 'tools' }[v] || 'home';
+  UI.accountId = v === 'compte' ? id : null;
+  if (UI.view === 'register' && !acc(UI.accountId)) UI.view = 'home';
+  if (UI.rec && UI.rec.accountId !== UI.accountId) UI.rec = null;
+  document.body.classList.remove('nav-open');
+  render();
+}
+
+function render() {
+  refreshLists();
+  renderSidebar();
+  const m = $('#main');
+  m.scrollTop = 0;
+  if (UI.view === 'register') viewRegister(m, acc(UI.accountId));
+  else if (UI.view === 'schedules') viewSchedules(m);
+  else if (UI.view === 'categories') viewCategories(m);
+  else if (UI.view === 'tools') viewTools(m);
+  else viewHome(m);
+  $('#top-title').textContent = UI.view === 'register' ? acc(UI.accountId).name : { home: 'Accueil', schedules: 'Échéancier', categories: 'Catégories', tools: 'Import et sauvegarde' }[UI.view];
+}
+
+function refreshLists() {
+  const payees = new Set();
+  for (const t of D.transactions) if (t.payee) payees.add(t.payee);
+  $('#dl-payees').innerHTML = [...payees].sort((a, b) => a.localeCompare(b, 'fr')).map(p => `<option value="${esc(p)}">`).join('');
+  $('#dl-cats').innerHTML = sortedCategories().map(c => `<option value="${esc(catPath(c.id))}">`).join('');
+}
+
+function renderSidebar() {
+  const open = D.accounts.filter(a => !a.closed);
+  const due = dueSchedules().length;
+  $('#acc-list').innerHTML = open.map(a => {
+    const s = accountStats(a);
+    return `<a href="#/compte/${a.id}" class="side-acc ${UI.accountId === a.id ? 'active' : ''}"><span>${esc(a.name)}</span><span class="${s.cur < 0 ? 'neg' : ''}">${money(s.cur)}</span></a>`;
+  }).join('') || '<p class="muted small pad">Aucun compte</p>';
+  $$('#sidebar [data-view]').forEach(el => el.classList.toggle('active', el.dataset.view === UI.view));
+  $('#due-badge').textContent = due || '';
+  $('#due-badge').hidden = !due;
+}
+
+/* ================= Accueil ================= */
+function viewHome(m) {
+  const due = dueSchedules();
+  const groups = {};
+  for (const a of D.accounts) {
+    if (a.closed && !UI.showClosed) continue;
+    (groups[a.type] = groups[a.type] || []).push(a);
+  }
+  let total = 0;
+  const groupHtml = Object.keys(ACC_TYPES).filter(k => groups[k]).map(k => {
+    const rows = groups[k].map(a => {
+      const s = accountStats(a);
+      if (!a.closed) total += s.cur;
+      return `<a class="acc-row ${a.closed ? 'closed' : ''}" href="#/compte/${a.id}">
+        <span class="acc-name">${esc(a.name)}${a.closed ? ' <span class="tag">clos</span>' : ''}</span>
+        <span class="acc-bal ${s.cur < 0 ? 'neg' : ''}">${money(s.cur)}</span>
+        <span class="acc-fin muted small">${s.fin !== s.cur ? 'À venir : ' + money(s.fin) : ''}</span></a>`;
+    }).join('');
+    return `<div class="card"><h3>${ACC_TYPES[k]}</h3>${rows}</div>`;
+  }).join('');
+  const lb = D.settings.lastBackup;
+  const backupOld = D.transactions.length && (!lb || (Date.now() - new Date(lb)) > 14 * 864e5);
+  m.innerHTML = `<div class="page">
+    ${backupOld ? `<div class="notice warn">Dernière sauvegarde : ${lb ? frDate(lb.slice(0, 10)) : 'jamais'}. <button data-act="backup" class="small-btn">Sauvegarder maintenant</button></div>` : ''}
+    ${due.length ? `<div class="card due"><h3>Opérations périodiques à saisir (${due.length})</h3>
+      ${due.slice(0, 8).map(s => `<div class="due-row"><span>${frDate(s.nextDate)}</span><span>${esc(s.payee || txnCatLabel(s))}</span><span class="${s.amount < 0 ? 'neg' : 'pos'}">${money(s.amount)}</span></div>`).join('')}
+      <a class="btn" href="#/echeancier">Ouvrir l’échéancier</a></div>` : ''}
+    <div class="home-head"><div><div class="muted small">Total des comptes ouverts</div><div class="big ${total < 0 ? 'neg' : ''}">${money(total)}</div></div>
+      <div class="row-btns"><button data-act="new-acc" class="primary">+ Nouveau compte</button></div></div>
+    ${groupHtml || `<div class="card empty"><h3>Bienvenue dans Cap Comptes</h3><p>Pour commencer, crée un compte ou importe tes comptes depuis Money (fichiers QIF).</p>
+      <div class="row-btns"><button data-act="new-acc" class="primary">Créer un compte</button><a class="btn" href="#/outils">Importer depuis Money</a></div></div>`}
+    ${D.accounts.some(a => a.closed) ? `<label class="small muted"><input type="checkbox" id="show-closed" ${UI.showClosed ? 'checked' : ''}> Afficher les comptes clos</label>` : ''}
+  </div>`;
+  m.onclick = e => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    if (b.dataset.act === 'new-acc') accountDialog(null);
+    if (b.dataset.act === 'backup') exportBackup();
+  };
+  const sc = $('#show-closed');
+  if (sc) sc.onchange = () => { UI.showClosed = sc.checked; render(); };
+}
+
+/* ================= Comptes ================= */
+function accountDialog(a) {
+  const isNew = !a;
+  const hasTx = a && D.transactions.some(t => t.accountId === a.id);
+  const d = openDialog(`<form method="dialog" class="dlg-form">
+    <h3>${isNew ? 'Nouveau compte' : 'Modifier le compte'}</h3>
+    <label>Nom<input name="name" required value="${esc(a ? a.name : '')}"></label>
+    <label>Type<select name="type">${Object.entries(ACC_TYPES).map(([k, v]) => `<option value="${k}" ${a && a.type === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+    <label>Solde initial<input name="opening" inputmode="decimal" value="${a ? amtInput(a.opening || 0) : '0,00'}"></label>
+    <label>Date du solde initial<input type="date" name="openingDate" value="${a && a.openingDate || todayISO()}"></label>
+    ${isNew ? '' : `<label class="check"><input type="checkbox" name="closed" ${a.closed ? 'checked' : ''}> Compte clos (masqué dans la liste)</label>`}
+    <div class="dlg-actions">
+      ${!isNew && !hasTx ? '<button type="button" class="danger" data-act="del">Supprimer</button>' : ''}
+      <span class="spacer"></span>
+      <button type="button" data-close>Annuler</button>
+      <button type="submit" class="primary">Enregistrer</button>
+    </div></form>`);
+  const f = $('form', d);
+  f.onsubmit = e => {
+    e.preventDefault();
+    const name = f.name.value.trim();
+    if (!name) return;
+    const other = accByName(name);
+    if (other && other !== a) { alert('Un compte porte déjà ce nom.'); return; }
+    const opening = parseAmount(f.opening.value);
+    if (opening === null) { alert('Solde initial invalide.'); return; }
+    const target = a || { id: uid() };
+    Object.assign(target, { name, type: f.type.value, opening, openingDate: f.openingDate.value || null, closed: f.closed ? f.closed.checked : false });
+    if (isNew) D.accounts.push(target);
+    persist(); d.close();
+    if (isNew) go('#/compte/' + target.id); else render();
+  };
+  const del = $('[data-act=del]', d);
+  if (del) del.onclick = () => {
+    if (!confirm(`Supprimer le compte « ${a.name} » ?`)) return;
+    D.accounts = D.accounts.filter(x => x !== a);
+    D.schedules = D.schedules.filter(s => s.accountId !== a.id);
+    persist(); d.close(); go('#/');
+  };
+}
+
+/* ================= Registre d'un compte ================= */
+const REG = { form: null, selected: null };
+
+function periodStart(p) {
+  const td = todayISO();
+  if (p === '3m') return addMonthsISO(td, -3);
+  if (p === '12m') return addMonthsISO(td, -12);
+  if (p === 'year') return td.slice(0, 4) + '-01-01';
+  if (p === 'prev') return (Number(td.slice(0, 4)) - 1) + '-01-01';
+  return null;
+}
+
+function viewRegister(m, a) {
+  m.innerHTML = `<div class="register">
+    <div class="reg-head">
+      <div class="reg-title"><h2>${esc(a.name)} <button class="icon" data-act="edit-acc" title="Modifier le compte">⚙</button></h2><div class="reg-bal" id="reg-bal"></div></div>
+      <div class="reg-tools">
+        <input type="search" id="reg-search" placeholder="Rechercher (toutes dates)" value="${esc(UI.search)}">
+        <select id="reg-period">
+          <option value="3m">3 derniers mois</option><option value="12m">12 derniers mois</option>
+          <option value="year">Année en cours</option><option value="prev">Depuis l’an dernier</option><option value="all">Tout</option>
+        </select>
+        <button id="btn-rec">Rapprocher…</button>
+      </div>
+    </div>
+    <div class="rec-bar" id="rec-bar" hidden></div>
+    <div class="notice" id="due-bar" hidden></div>
+    <div class="reg-wrap" id="reg-wrap">
+      <table class="reg"><thead><tr><th class="c-date">Date</th><th class="c-num">N°</th><th class="c-payee">Bénéficiaire</th><th class="c-cat">Catégorie</th><th class="c-st" title="Pointage">P</th><th class="c-deb">Débit</th><th class="c-cre">Crédit</th><th class="c-bal">Solde</th></tr></thead>
+      <tbody id="reg-body"></tbody></table>
+      <div class="reg-empty muted" id="reg-empty" hidden></div>
+    </div>
+    <section class="entry" id="entry"></section>
+    <button class="fab" id="fab" title="Nouvelle opération">+</button>
+  </div>`;
+  $('#reg-period').value = UI.period;
+  $('#reg-period').onchange = e => { UI.period = e.target.value; refreshRegister(true); };
+  let st;
+  $('#reg-search').oninput = e => { clearTimeout(st); st = setTimeout(() => { UI.search = e.target.value; refreshRegister(true); }, 200); };
+  $('#btn-rec').onclick = () => startReconcile(a);
+  $('[data-act=edit-acc]').onclick = () => accountDialog(a);
+  $('#fab').onclick = () => { REG.form.load(null); openEntryMobile(); };
+  REG.form = mountEntryForm($('#entry'), {
+    mode: 'txn', accountId: a.id,
+    onSaved: () => { refreshRegister(true); renderSidebar(); refreshLists(); closeEntryMobile(); },
+    onClose: () => closeEntryMobile(),
+  });
+  $('#reg-body').onclick = e => {
+    const tr = e.target.closest('tr[data-id]');
+    if (!tr) return;
+    const t = txn(tr.dataset.id);
+    if (e.target.closest('[data-act=status]')) { toggleStatus(t); return; }
+    REG.selected = t.id;
+    $$('#reg-body tr.sel').forEach(x => x.classList.remove('sel'));
+    tr.classList.add('sel');
+    REG.form.load(t);
+    openEntryMobile();
+  };
+  REG.selected = null;
+  refreshRegister(true);
+}
+
+function openEntryMobile() { $('#entry').classList.add('open'); document.body.classList.add('entry-open'); }
+function closeEntryMobile() { const e = $('#entry'); if (e) e.classList.remove('open'); document.body.classList.remove('entry-open'); }
+
+function toggleStatus(t) {
+  if (t.status === 'R') {
+    if (!confirm('Cette opération est rapprochée. Annuler son rapprochement ?')) return;
+    t.status = '';
+  } else t.status = t.status === 'c' ? '' : 'c';
+  persist();
+  refreshRegister(false);
+}
+
+function refreshRegister(toBottom) {
+  const a = acc(UI.accountId);
+  if (!a || !$('#reg-body')) return;
+  const wrap = $('#reg-wrap'), keep = wrap.scrollTop;
+  const rec = UI.rec;
+  const list = D.transactions.filter(t => t.accountId === a.id).sort(byDate);
+  let bal = a.opening || 0;
+  const rows = list.map(t => ({ t, bal: (bal += t.amount) }));
+  let shown = rows;
+  const q = UI.search.trim().toLowerCase();
+  if (rec) shown = rows.filter(r => r.t.status !== 'R');
+  else if (q) {
+    const qa = parseAmount(q);
+    shown = rows.filter(({ t }) => (t.payee || '').toLowerCase().includes(q) || (t.memo || '').toLowerCase().includes(q) ||
+      txnCatLabel(t).toLowerCase().includes(q) || (t.num || '').toLowerCase() === q ||
+      (t.splits || []).some(s => s.cat && catPath(s.cat).toLowerCase().includes(q)) || (qa !== null && Math.abs(t.amount) === Math.abs(qa)));
+  } else {
+    const from = periodStart(UI.period);
+    if (from) shown = rows.filter(r => r.t.date >= from);
+  }
+  const td = todayISO();
+  $('#reg-body').innerHTML = shown.map(({ t, bal }) => {
+    const cls = [t.date > td ? 'future' : '', REG.selected === t.id ? 'sel' : '', rec && t.date > rec.date ? 'after' : ''].join(' ');
+    const stTxt = t.status === 'R' ? 'R' : t.status === 'c' ? '✓' : '';
+    return `<tr data-id="${t.id}" class="${cls}">
+      <td class="c-date">${frDate(t.date)}</td>
+      <td class="c-num">${esc(t.num)}</td>
+      <td class="c-payee"><div class="payee">${esc(t.payee) || '<span class="muted">—</span>'}</div>${t.memo ? `<div class="memo">${esc(t.memo)}</div>` : ''}</td>
+      <td class="c-cat">${esc(txnCatLabel(t))}</td>
+      <td class="c-st"><button type="button" class="st st-${t.status || 'n'}" data-act="status" title="Pointer / dépointer">${stTxt}</button></td>
+      <td class="c-deb">${t.amount < 0 ? amt(-t.amount) : ''}</td>
+      <td class="c-cre">${t.amount > 0 ? amt(t.amount) : ''}</td>
+      <td class="c-bal ${bal < 0 ? 'neg' : ''}">${amt(bal)}</td>
+      <td class="c-amt ${t.amount < 0 ? 'neg' : 'pos'}">${t.amount > 0 ? '+' : ''}${amt(t.amount)}</td>
+    </tr>`;
+  }).join('');
+  const empty = $('#reg-empty');
+  empty.hidden = shown.length > 0;
+  empty.textContent = rows.length ? 'Aucune opération pour cette période ou cette recherche.' : 'Aucune opération. Saisis ta première opération ci-dessous.';
+  const s = accountStats(a);
+  $('#reg-bal').innerHTML = `<span>Solde actuel <b class="${s.cur < 0 ? 'neg' : ''}">${money(s.cur)}</b></span>
+    <span>Pointé <b>${money(s.cleared)}</b></span><span>Rapproché <b>${money(s.rec)}</b></span>
+    ${s.fin !== s.cur ? `<span>Avec opérations à venir <b class="${s.fin < 0 ? 'neg' : ''}">${money(s.fin)}</b></span>` : ''}`;
+  const due = dueSchedules().filter(x => x.accountId === a.id || (x.transfer && x.transfer.accountId === a.id));
+  const db = $('#due-bar');
+  db.hidden = !due.length || !!rec;
+  db.innerHTML = `${due.length} opération(s) périodique(s) à saisir. <a href="#/echeancier">Voir l’échéancier</a>`;
+  renderRecBar(a);
+  wrap.scrollTop = toBottom ? wrap.scrollHeight : keep;
+}
+
+/* ---- Rapprochement ---- */
+function startReconcile(a) {
+  const s = accountStats(a);
+  const d = openDialog(`<form method="dialog" class="dlg-form">
+    <h3>Rapprochement — ${esc(a.name)}</h3>
+    <p class="muted small">Solde de départ (dernier rapprochement) : <b>${money(s.rec)}</b>${a.lastRec ? ` au ${frDate(a.lastRec.date)}` : ''}</p>
+    <label>Date du relevé<input type="date" name="date" value="${todayISO()}" required></label>
+    <label>Solde final du relevé<input name="end" inputmode="decimal" required placeholder="ex. 1 234,56"></label>
+    <div class="dlg-actions"><span class="spacer"></span><button type="button" data-close>Annuler</button><button type="submit" class="primary">Commencer</button></div>
+  </form>`);
+  const f = $('form', d);
+  f.onsubmit = e => {
+    e.preventDefault();
+    const end = parseAmount(f.end.value);
+    if (end === null) { alert('Solde invalide.'); return; }
+    const initialCleared = D.transactions.filter(t => t.accountId === a.id && t.status === 'c').map(t => t.id);
+    UI.rec = { accountId: a.id, date: f.date.value, end, initialCleared };
+    d.close();
+    refreshRegister(true);
+  };
+}
+
+function renderRecBar(a) {
+  const bar = $('#rec-bar');
+  const rec = UI.rec;
+  bar.hidden = !rec;
+  document.body.classList.toggle('reconciling', !!rec);
+  if (!rec) return;
+  const s = accountStats(a);
+  const diff = rec.end - s.cleared;
+  bar.innerHTML = `<div class="rec-info"><b>Rapprochement en cours</b> — relevé du ${frDate(rec.date)}. Coche (colonne P) les opérations présentes sur le relevé.</div>
+    <div class="rec-nums"><span>Départ <b>${money(s.rec)}</b></span><span>Pointé <b>${money(s.cleared)}</b></span><span>Relevé <b>${money(rec.end)}</b></span>
+    <span class="rec-diff ${diff === 0 ? 'ok' : 'ko'}">Écart <b>${money(diff)}</b></span></div>
+    <div class="rec-btns">
+      <button data-r="finish" class="primary" ${diff === 0 ? '' : 'disabled'}>Terminer</button>
+      ${diff !== 0 ? '<button data-r="adjust">Ajuster l’écart…</button>' : ''}
+      <button data-r="later">Finir plus tard</button>
+      <button data-r="cancel">Annuler</button></div>`;
+  bar.onclick = e => {
+    const b = e.target.closest('[data-r]');
+    if (!b) return;
+    const r = b.dataset.r;
+    if (r === 'finish') {
+      D.transactions.forEach(t => { if (t.accountId === a.id && t.status === 'c') t.status = 'R'; });
+      a.lastRec = { date: rec.date, balance: rec.end };
+      UI.rec = null; persist(); refreshRegister(true);
+      toast('Rapprochement terminé.');
+    } else if (r === 'adjust') {
+      if (!confirm(`Créer une opération d’ajustement de ${money(diff)} pour équilibrer le rapprochement ?`)) return;
+      const t = saveTxn({ accountId: a.id, date: rec.date, num: '', payee: 'Ajustement de rapprochement', memo: '', amount: diff, splits: [{ cat: null, amount: diff, memo: '' }], transfer: null }, null);
+      t.status = 'c'; persist(); refreshRegister(false);
+    } else if (r === 'later') { UI.rec = null; refreshRegister(true); toast('Pointage conservé. Tu pourras reprendre plus tard.'); }
+    else if (r === 'cancel') {
+      if (!confirm('Annuler le rapprochement et revenir au pointage d’origine ?')) return;
+      const init = new Set(rec.initialCleared);
+      D.transactions.forEach(t => { if (t.accountId === a.id && t.status !== 'R') t.status = init.has(t.id) ? 'c' : ''; });
+      UI.rec = null; persist(); refreshRegister(true);
+    }
+  };
+}
+
+/* ================= Formulaire de saisie (opération ou échéance) ================= */
+function mountEntryForm(container, o) {
+  const isSched = o.mode === 'schedule';
+  const accOpts = D.accounts.filter(a => !a.closed).map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('');
+  container.innerHTML = `<form class="ef" novalidate autocomplete="off">
+    <div class="ef-head">
+      <div class="ef-tabs"><button type="button" data-kind="debit">Débit</button><button type="button" data-kind="credit">Crédit</button><button type="button" data-kind="transfer">Virement</button></div>
+      <span class="ef-title"></span>
+      <button type="button" class="icon ef-close" title="Fermer">✕</button>
+    </div>
+    <div class="ef-grid">
+      ${isSched ? `<label class="g-acc">Compte<select name="account">${accOpts}</select></label>` : ''}
+      <label class="g-date">${isSched ? 'Prochaine échéance' : 'Date'}<input type="date" name="date" required></label>
+      <label class="g-num">N°<input name="num" maxlength="20"></label>
+      <label class="g-payee">Bénéficiaire<input name="payee" list="dl-payees"></label>
+      <label class="g-cat only-cat">Catégorie<span class="cat-row"><input name="cat" list="dl-cats" placeholder="Catégorie : Sous-catégorie"><button type="button" class="ef-split">Ventiler…</button></span></label>
+      <label class="g-cat only-xfer">Virement<span class="cat-row"><select name="xdir"><option value="to">vers</option><option value="from">depuis</option></select><select name="xacc"></select></span></label>
+      <label class="g-amt">Montant<input name="amount" inputmode="decimal" placeholder="0,00"></label>
+      <label class="g-memo">Mémo<input name="memo"></label>
+      ${isSched ? `<label class="g-freq">Fréquence<select name="freq">${Object.entries(FREQS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
+        <label class="g-end">Dernière échéance (facultatif)<input type="date" name="end"></label>` : ''}
+    </div>
+    <div class="ef-msg" aria-live="polite"></div>
+    <div class="ef-actions">
+      <button type="submit" class="primary">Enregistrer</button>
+      <button type="button" class="ef-new">${isSched ? 'Annuler' : 'Nouvelle'}</button>
+      ${isSched ? '' : '<button type="button" class="ef-mksched" title="Créer une opération périodique à partir de celle-ci">Rendre périodique…</button>'}
+      <span class="spacer"></span>
+      <button type="button" class="ef-del danger">Supprimer</button>
+    </div>
+  </form>`;
+  const f = $('form', container);
+  const st = { kind: 'debit', splits: null, item: null };
+  const msg = t => { $('.ef-msg', f).textContent = t || ''; return null; };
+  const curAcc = () => (f.account ? f.account.value : o.accountId);
+
+  function refreshXacc() {
+    const cur = curAcc(), v = f.xacc.value;
+    f.xacc.innerHTML = D.accounts.filter(a => a.id !== cur && (!a.closed || a.id === v)).map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('');
+    if (v) f.xacc.value = v;
+  }
+  function applyKind() {
+    $$('.ef-tabs button', f).forEach(b => b.classList.toggle('on', b.dataset.kind === st.kind));
+    f.classList.toggle('k-xfer', st.kind === 'transfer');
+    f.classList.toggle('k-credit', st.kind === 'credit');
+  }
+  function applySplitUI() {
+    const n = st.splits ? st.splits.length : 0;
+    f.cat.disabled = !!st.splits;
+    if (st.splits) f.cat.value = `Ventilée en ${n} lignes`;
+    $('.ef-split', f).textContent = st.splits ? 'Ventilation…' : 'Ventiler…';
+  }
+
+  function load(item, prefill) {
+    st.item = item || null;
+    const src = item || prefill || null;
+    st.splits = null; msg('');
+    f.reset();
+    if (f.account) f.account.value = (src && src.accountId) || o.accountId || (D.accounts.find(a => !a.closed) || {}).id || '';
+    refreshXacc();
+    if (!src) {
+      st.kind = 'debit';
+      f.date.value = isSched ? todayISO() : (UI.lastDate || todayISO());
+      if (isSched) f.freq.value = 'month';
+    } else {
+      st.kind = src.transfer ? 'transfer' : src.amount > 0 ? 'credit' : 'debit';
+      const sign = src.amount < 0 ? -1 : 1;
+      f.date.value = isSched ? (src.nextDate || src.date) : src.date;
+      f.num.value = src.num || ''; f.payee.value = src.payee || ''; f.memo.value = src.memo || '';
+      f.amount.value = amtInput(Math.abs(src.amount));
+      if (src.transfer) { f.xdir.value = src.amount < 0 ? 'to' : 'from'; f.xacc.value = src.transfer.accountId; }
+      else if (src.splits && src.splits.length > 1) st.splits = src.splits.map(s => ({ cat: s.cat, memo: s.memo || '', amount: s.amount * sign }));
+      else f.cat.value = src.splits && src.splits[0] && src.splits[0].cat ? catPath(src.splits[0].cat) : '';
+      if (isSched) { f.freq.value = src.freq || 'month'; f.end.value = src.endDate || ''; }
+    }
+    applyKind(); applySplitUI();
+    $('.ef-title', f).textContent = item
+      ? (isSched ? 'Modifier l’échéance' : 'Modifier l’opération' + (item.status === 'R' ? ' (rapprochée)' : ''))
+      : (isSched ? 'Nouvelle échéance' : 'Nouvelle opération');
+    $('.ef-del', f).hidden = !item;
+    f.classList.toggle('editing', !!item);
+  }
+
+  function collect() {
+    const accountId = curAcc();
+    if (!accountId) return msg('Choisis un compte.');
+    if (!f.date.value) return msg('Date manquante.');
+    const a = parseAmount(f.amount.value);
+    if (a === null) return msg('Montant invalide.');
+    const sign = st.kind === 'debit' ? -1 : st.kind === 'credit' ? 1 : (f.xdir.value === 'to' ? -1 : 1);
+    const amount = sign * a;
+    const base = { accountId, date: f.date.value, num: f.num.value.trim(), payee: f.payee.value.trim(), memo: f.memo.value.trim(), amount, splits: [], transfer: null };
+    if (st.kind === 'transfer') {
+      if (!f.xacc.value || f.xacc.value === accountId) return msg('Choisis le compte du virement.');
+      base.transfer = { accountId: f.xacc.value };
+    } else if (st.splits) {
+      const total = st.splits.reduce((s, x) => s + x.amount, 0);
+      if (total !== a) return msg(`La ventilation (${amt(total)}) ne correspond pas au montant (${amt(a)}).`);
+      base.splits = st.splits.map(s => ({ cat: s.cat, memo: s.memo, amount: sign * s.amount }));
+    } else {
+      const txt = f.cat.value.trim();
+      let c = null;
+      if (txt) {
+        c = findCategory(txt, false);
+        if (!c) {
+          if (!confirm(`La catégorie « ${txt} » n’existe pas. La créer ?`)) return msg('Catégorie inconnue.');
+          c = findCategory(txt, true);
+        }
+      }
+      base.splits = [{ cat: c ? c.id : null, amount, memo: '' }];
+    }
+    return base;
+  }
+
+  f.onsubmit = e => {
+    e.preventDefault();
+    const base = collect();
+    if (!base) return;
+    if (isSched) {
+      const s = st.item || { id: uid() };
+      if (!st.item) D.schedules.push(s);
+      Object.assign(s, { accountId: base.accountId, payee: base.payee, memo: base.memo, num: base.num, amount: base.amount, splits: base.splits,
+        transfer: base.transfer, freq: f.freq.value, nextDate: base.date, day: Number(base.date.slice(8)), endDate: f.end.value || null, active: true });
+      if (s.endDate && s.nextDate > s.endDate) s.active = false;
+    } else {
+      if (st.item && st.item.status === 'R' && st.item.amount !== base.amount &&
+        !confirm('Cette opération est rapprochée : modifier son montant faussera le rapprochement. Continuer ?')) return;
+      saveTxn(base, st.item);
+      UI.lastDate = base.date;
+    }
+    persist();
+    if (o.onSaved) o.onSaved(base);
+    if (!o.keepAfterSave) { REG.selected = null; load(null); if (!isSched) f.payee.focus({ preventScroll: true }); }
+  };
+
+  f.onclick = e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.kind) { st.kind = b.dataset.kind; applyKind(); return; }
+    if (b.classList.contains('ef-split')) { splitDialog(f, st, applySplitUI); return; }
+    if (b.classList.contains('ef-new')) { if (isSched && o.onClose) { o.onClose(); return; } REG.selected = null; $$('#reg-body tr.sel').forEach(x => x.classList.remove('sel')); load(null); return; }
+    if (b.classList.contains('ef-close')) { if (o.onClose) o.onClose(); return; }
+    if (b.classList.contains('ef-mksched')) {
+      const base = collect();
+      if (!base) return;
+      scheduleDialog(null, Object.assign(base, { nextDate: addMonthsISO(base.date, 1), freq: 'month' }));
+      return;
+    }
+    if (b.classList.contains('ef-del') && st.item) {
+      if (isSched) {
+        if (!confirm('Supprimer cette opération périodique ?')) return;
+        D.schedules = D.schedules.filter(s => s !== st.item);
+      } else {
+        const t = st.item;
+        if (!confirm(t.transfer ? 'Supprimer ce virement (et sa contrepartie dans l’autre compte) ?' : 'Supprimer cette opération ?')) return;
+        deleteTxn(t);
+      }
+      persist();
+      if (o.onSaved) o.onSaved(null);
+      load(null);
+    }
+  };
+  f.addEventListener('keydown', e => { if (e.key === 'Escape' && o.onClose) o.onClose(); });
+  if (f.account) f.account.onchange = refreshXacc;
+
+  // Bénéficiaire connu : reprise de la dernière opération (catégorie, montant…)
+  f.payee.addEventListener('change', () => {
+    if (st.item || f.amount.value.trim()) return;
+    const p = f.payee.value.trim().toLowerCase();
+    if (!p) return;
+    const cands = D.transactions.filter(t => (t.payee || '').toLowerCase() === p).sort(byDate);
+    if (!cands.length) return;
+    const last = cands.filter(t => t.accountId === curAcc()).pop() || cands.pop();
+    const date = f.date.value, num = f.num.value, payee = f.payee.value;
+    if (last.transfer && last.transfer.accountId === curAcc()) return;
+    load(null, last);
+    f.date.value = date; f.num.value = num; f.payee.value = payee; f.memo.value = '';
+    f.amount.select();
+  });
+
+  load(o.item || null, o.prefill || null);
+  return { load, form: f };
+}
+
+/* ---- Ventilation ---- */
+function splitDialog(f, st, after) {
+  const total = parseAmount(f.amount.value);
+  let rows = st.splits
+    ? st.splits.map(s => ({ cat: s.cat ? catPath(s.cat) : '', memo: s.memo || '', amount: s.amount }))
+    : [{ cat: f.cat.value.trim(), memo: '', amount: total }];
+  rows.push({ cat: '', memo: '', amount: null });
+  const d = openDialog(`<div class="dlg-form split-dlg">
+    <h3>Ventilation de l’opération</h3>
+    <p class="muted small">Répartis le montant entre plusieurs catégories. Un montant négatif réduit le total (ex. remise).</p>
+    <div class="split-rows"></div>
+    <button type="button" class="small-btn" data-s="add">+ Ajouter une ligne</button>
+    <div class="split-tot"></div>
+    <div class="dlg-actions"><button type="button" class="danger" data-s="clear">Supprimer la ventilation</button><span class="spacer"></span>
+      <button type="button" data-close>Annuler</button><button type="button" class="primary" data-s="ok">Valider</button></div>
+  </div>`, 'wide');
+  const box = $('.split-rows', d);
+  const sum = () => rows.reduce((s, r) => s + (r.amount || 0), 0);
+  function totals() {
+    const s = sum(), base = total == null ? s : total;
+    $('.split-tot', d).innerHTML = `<span>Montant de l’opération <b>${total == null ? '—' : amt(total)}</b></span><span>Total ventilé <b>${amt(s)}</b></span>
+      <span class="${base - s === 0 ? 'ok' : 'ko'}">Reste à ventiler <b>${amt(base - s)}</b></span>`;
+  }
+  function draw() {
+    box.innerHTML = rows.map((r, i) => `<div class="split-row" data-i="${i}">
+      <input data-f="cat" list="dl-cats" placeholder="Catégorie : Sous-catégorie" value="${esc(r.cat)}">
+      <input data-f="memo" placeholder="Mémo" value="${esc(r.memo)}">
+      <input data-f="amount" inputmode="decimal" placeholder="0,00" value="${amtInput(r.amount)}">
+      <button type="button" class="icon" data-s="del" title="Supprimer la ligne">✕</button></div>`).join('');
+    totals();
+  }
+  box.addEventListener('input', e => {
+    const i = +e.target.closest('.split-row').dataset.i, fld = e.target.dataset.f;
+    rows[i][fld] = fld === 'amount' ? parseAmount(e.target.value) : e.target.value;
+    totals();
+  });
+  box.addEventListener('focusin', e => {
+    // Ligne vide : propose automatiquement le reste à ventiler
+    if (e.target.dataset.f !== 'amount') return;
+    const i = +e.target.closest('.split-row').dataset.i;
+    if (rows[i].amount == null && total != null) {
+      const rest = total - sum();
+      if (rest) { rows[i].amount = rest; e.target.value = amtInput(rest); e.target.select(); totals(); }
+    }
+  });
+  d.addEventListener('click', e => {
+    const b = e.target.closest('[data-s]');
+    if (!b) return;
+    const s = b.dataset.s;
+    if (s === 'add') { rows.push({ cat: '', memo: '', amount: null }); draw(); $$('.split-row input[data-f=cat]', d).pop().focus(); }
+    if (s === 'del') { rows.splice(+b.closest('.split-row').dataset.i, 1); if (!rows.length) rows.push({ cat: '', memo: '', amount: null }); draw(); }
+    if (s === 'clear') { st.splits = null; f.cat.value = ''; after(); d.close(); }
+    if (s === 'ok') {
+      const used = rows.filter(r => r.cat.trim() || r.memo.trim() || r.amount != null);
+      if (!used.length) { st.splits = null; f.cat.value = ''; after(); d.close(); return; }
+      if (used.some(r => r.amount == null)) { alert('Chaque ligne doit avoir un montant.'); return; }
+      const out = [];
+      for (const r of used) {
+        let c = null;
+        if (r.cat.trim()) {
+          c = findCategory(r.cat, false);
+          if (!c) { if (!confirm(`La catégorie « ${r.cat.trim()} » n’existe pas. La créer ?`)) return; c = findCategory(r.cat, true); }
+        }
+        out.push({ cat: c ? c.id : null, memo: r.memo.trim(), amount: r.amount });
+      }
+      const s2 = out.reduce((s, r) => s + r.amount, 0);
+      if (total == null) f.amount.value = amtInput(s2);
+      else if (s2 !== total) {
+        if (!confirm(`Le total ventilé (${amt(s2)}) diffère du montant de l’opération (${amt(total)}).\nRemplacer le montant de l’opération par ${amt(s2)} ?`)) return;
+        f.amount.value = amtInput(s2);
+      }
+      if (out.length === 1) { st.splits = null; after(); f.cat.value = out[0].cat ? catPath(out[0].cat) : ''; }
+      else { st.splits = out; after(); }
+      refreshLists();
+      d.close();
+    }
+  });
+  draw();
+  setTimeout(() => { const i = $$('.split-row input[data-f=cat]', d)[0]; if (i) i.focus(); }, 50);
+}
+
+/* ================= Échéancier ================= */
+function scheduleDialog(s, prefill) {
+  const d = openDialog('<div class="dlg-entry"></div>', 'wide');
+  mountEntryForm($('.dlg-entry', d), {
+    mode: 'schedule', item: s, prefill, keepAfterSave: true,
+    onSaved: () => { d.close(); render(); toast(s ? 'Échéance modifiée.' : 'Échéance créée.'); },
+    onClose: () => d.close(),
+  });
+}
+
+/** Saisie d'une échéance avec possibilité d'ajuster (montant variable, date…). */
+function postScheduleDialog(s) {
+  const d = openDialog('<div class="dlg-entry"></div>', 'wide');
+  const base = scheduleBase(s);
+  mountEntryForm($('.dlg-entry', d), {
+    mode: 'txn', accountId: s.accountId, prefill: base, keepAfterSave: true,
+    onSaved: () => { advanceSchedule(s); persist(); d.close(); render(); toast('Opération saisie.'); },
+    onClose: () => d.close(),
+  });
+  $('.ef-title', d).textContent = 'Saisir l’échéance — ' + (acc(s.accountId) || {}).name;
+  $('.ef-mksched', d).hidden = true;
+}
+
+function viewSchedules(m) {
+  const td = todayISO();
+  const list = [...D.schedules].sort((a, b) => (a.active === false) - (b.active === false) || a.nextDate.localeCompare(b.nextDate));
+  const due = dueSchedules();
+  m.innerHTML = `<div class="page">
+    <div class="home-head"><div><h2>Opérations périodiques</h2><p class="muted small">Les échéances arrivées à date sont signalées. « Saisir » crée l’opération (modifiable avant validation) et passe à l’échéance suivante.</p></div>
+      <div class="row-btns">${due.length ? `<button data-a="all">Tout saisir (${due.length})</button>` : ''}<button class="primary" data-a="new" ${D.accounts.length ? '' : 'disabled'}>+ Nouvelle échéance</button></div></div>
+    ${list.length ? `<div class="card table-card"><table class="list sched-tbl"><thead><tr><th>Prochaine</th><th>Compte</th><th>Bénéficiaire</th><th>Catégorie</th><th class="num">Montant</th><th>Fréquence</th><th></th></tr></thead><tbody>
+    ${list.map(s => {
+      const off = s.active === false;
+      const isDue = !off && s.nextDate <= td;
+      return `<tr data-id="${s.id}" class="${off ? 'off' : ''} ${isDue ? 'due' : ''}">
+        <td data-l="Prochaine">${off ? 'Terminée' : frDate(s.nextDate)}${isDue ? ' <span class="tag warn">à saisir</span>' : ''}</td>
+        <td data-l="Compte">${esc((acc(s.accountId) || {}).name || '?')}</td>
+        <td data-l="Bénéficiaire">${esc(s.payee)}${s.memo ? `<div class="memo">${esc(s.memo)}</div>` : ''}</td>
+        <td data-l="Catégorie">${esc(txnCatLabel(s))}</td>
+        <td data-l="Montant" class="num ${s.amount < 0 ? 'neg' : 'pos'}">${money(s.amount)}</td>
+        <td data-l="Fréquence">${FREQS[s.freq] || ''}${s.endDate ? `<div class="memo">jusqu’au ${frDate(s.endDate)}</div>` : ''}</td>
+        <td class="acts">${off ? '' : '<button data-a="post" class="small-btn primary">Saisir…</button><button data-a="skip" class="small-btn">Passer</button>'}<button data-a="edit" class="small-btn">Modifier</button></td>
+      </tr>`;
+    }).join('')}</tbody></table></div>` : `<div class="card empty"><p>Aucune opération périodique. Crée-en une avec « Nouvelle échéance », ou depuis une opération existante avec le bouton « Rendre périodique… ».</p></div>`}
+  </div>`;
+  m.onclick = e => {
+    const b = e.target.closest('[data-a]');
+    if (!b) return;
+    const s = b.closest('tr') && sched(b.closest('tr').dataset.id);
+    const a = b.dataset.a;
+    if (a === 'new') scheduleDialog(null, null);
+    if (a === 'edit') scheduleDialog(s, null);
+    if (a === 'post') postScheduleDialog(s);
+    if (a === 'skip') { if (!confirm(`Passer l’échéance du ${frDate(s.nextDate)} sans la saisir ?`)) return; advanceSchedule(s); persist(); render(); }
+    if (a === 'all') {
+      if (!confirm(`Saisir les ${due.length} échéances arrivées à date, telles quelles ?`)) return;
+      let n = 0;
+      for (const s2 of D.schedules) {
+        let guard = 0;
+        while (s2.active !== false && s2.nextDate <= todayISO() && guard++ < 400) { postSchedule(s2); n++; }
+      }
+      persist(); render(); toast(`${n} opération(s) saisie(s).`);
+    }
+  };
+}
+
+/* ================= Catégories ================= */
+function catUsage() {
+  const u = {};
+  const add = list => list.forEach(x => (x.splits || []).forEach(s => { if (s.cat) u[s.cat] = (u[s.cat] || 0) + 1; }));
+  add(D.transactions); add(D.schedules);
+  return u;
+}
+
+function viewCategories(m) {
+  const u = catUsage();
+  const cats = sortedCategories();
+  m.innerHTML = `<div class="page">
+    <div class="home-head"><div><h2>Catégories</h2><p class="muted small">Deux niveaux : catégorie et sous-catégorie. Le nombre indique les opérations qui l’utilisent.</p></div>
+      <div class="row-btns"><button data-a="clean">Supprimer les inutilisées</button><button class="primary" data-a="new">+ Nouvelle catégorie</button></div></div>
+    <div class="card cat-list">${cats.map(c => `<div class="cat-item ${c.parentId ? 'sub' : 'parent'}" data-id="${c.id}">
+      <span class="cat-name">${esc(c.name)}</span><span class="muted small">${u[c.id] || ''}</span>
+      <span class="acts">${c.parentId ? '' : '<button data-a="sub" class="small-btn" title="Ajouter une sous-catégorie">+ Sous-cat.</button>'}<button data-a="ren" class="small-btn">Renommer</button><button data-a="move" class="small-btn">Déplacer</button><button data-a="del" class="small-btn danger">Supprimer</button></span>
+    </div>`).join('')}</div></div>`;
+  m.onclick = e => {
+    const b = e.target.closest('[data-a]');
+    if (!b) return;
+    const a = b.dataset.a;
+    const c = b.closest('[data-id]') && cat(b.closest('[data-id]').dataset.id);
+    if (a === 'new') {
+      const n = prompt('Nom de la nouvelle catégorie (ou « Catégorie : Sous-catégorie ») :');
+      if (n && n.trim()) { findCategory(n, true); persist(); render(); }
+    }
+    if (a === 'sub') {
+      const n = prompt(`Nouvelle sous-catégorie de « ${c.name} » :`);
+      if (n && n.trim()) { findCategory(c.name + ' : ' + n.replace(/:/g, '-'), true); persist(); render(); }
+    }
+    if (a === 'ren') {
+      const n = prompt('Nouveau nom :', c.name);
+      if (!n || !n.trim()) return;
+      if (D.categories.some(x => x !== c && (x.parentId || null) === (c.parentId || null) && x.name.toLowerCase() === n.trim().toLowerCase())) { alert('Ce nom existe déjà à ce niveau.'); return; }
+      c.name = n.trim().replace(/:/g, '-'); persist(); render();
+    }
+    if (a === 'move') moveCategoryDialog(c);
+    if (a === 'del') deleteCategoryDialog(c, u);
+    if (a === 'clean') {
+      const unused = D.categories.filter(x => !u[x.id] && !D.categories.some(ch => ch.parentId === x.id && u[ch.id]));
+      if (!unused.length) { toast('Aucune catégorie inutilisée.'); return; }
+      if (!confirm(`Supprimer ${unused.length} catégorie(s) jamais utilisée(s) ?`)) return;
+      const ids = new Set(unused.map(x => x.id));
+      D.categories = D.categories.filter(x => !ids.has(x.id));
+      persist(); render();
+    }
+  };
+}
+
+function catOptions(excludeId) {
+  return sortedCategories().filter(c => c.id !== excludeId && c.parentId !== excludeId)
+    .map(c => `<option value="${c.id}">${c.parentId ? '\u00a0\u00a0\u00a0' : ''}${esc(c.name)}</option>`).join('');
+}
+
+function moveCategoryDialog(c) {
+  const hasChildren = D.categories.some(x => x.parentId === c.id);
+  if (hasChildren) { alert('Une catégorie qui a des sous-catégories ne peut pas devenir elle-même une sous-catégorie.'); return; }
+  const parents = D.categories.filter(x => !x.parentId && x.id !== c.id).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+  const d = openDialog(`<form method="dialog" class="dlg-form"><h3>Déplacer « ${esc(c.name)} »</h3>
+    <label>Nouvelle catégorie parente<select name="p"><option value="">(aucune — catégorie principale)</option>${parents.map(p => `<option value="${p.id}" ${p.id === c.parentId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+    <div class="dlg-actions"><span class="spacer"></span><button type="button" data-close>Annuler</button><button class="primary">Déplacer</button></div></form>`);
+  $('form', d).onsubmit = e => {
+    e.preventDefault();
+    const p = $('select', d).value || null;
+    if (D.categories.some(x => x !== c && (x.parentId || null) === p && x.name.toLowerCase() === c.name.toLowerCase())) { alert('Une catégorie de ce nom existe déjà à cet endroit.'); return; }
+    c.parentId = p; persist(); d.close(); render();
+  };
+}
+
+function deleteCategoryDialog(c, u) {
+  const children = D.categories.filter(x => x.parentId === c.id);
+  if (children.length) { alert('Supprime ou déplace d’abord ses sous-catégories.'); return; }
+  if (!u[c.id]) {
+    if (!confirm(`Supprimer la catégorie « ${catPath(c.id)} » ?`)) return;
+    D.categories = D.categories.filter(x => x !== c); persist(); render(); return;
+  }
+  const d = openDialog(`<form method="dialog" class="dlg-form"><h3>Supprimer « ${esc(catPath(c.id))} »</h3>
+    <p>${u[c.id]} opération(s) utilisent cette catégorie. Par quelle catégorie la remplacer ?</p>
+    <label>Remplacer par<select name="r"><option value="">(sans catégorie)</option>${catOptions(c.id)}</select></label>
+    <div class="dlg-actions"><span class="spacer"></span><button type="button" data-close>Annuler</button><button class="danger">Supprimer et remplacer</button></div></form>`);
+  $('form', d).onsubmit = e => {
+    e.preventDefault();
+    const r = $('select', d).value || null;
+    [...D.transactions, ...D.schedules].forEach(t => (t.splits || []).forEach(s => { if (s.cat === c.id) s.cat = r; }));
+    D.categories = D.categories.filter(x => x !== c);
+    persist(); d.close(); render();
+  };
+}
+
+/* ================= Import / sauvegarde ================= */
+function viewTools(m) {
+  const lb = D.settings.lastBackup;
+  m.innerHTML = `<div class="page">
+    <div class="card"><h3>Importer depuis Microsoft Money (QIF)</h3>
+      <p class="small">Dans Money 2005 : <b>Fichier → Exporter</b>, choisis le format <b>QIF</b>, puis exporte chaque compte. Sélectionne ensuite ici un ou plusieurs fichiers.</p>
+      <p class="small muted">Les virements entre comptes sont reliés automatiquement. Une opération déjà présente n’est pas importée deux fois.</p>
+      <input type="file" id="qif-file" accept=".qif,.QIF,text/plain" multiple>
+      <div id="qif-preview"></div></div>
+    <div class="card"><h3>Sauvegarde</h3>
+      <p class="small">Tes données sont enregistrées uniquement sur cet appareil. Télécharge régulièrement une sauvegarde et range-la en lieu sûr (clé USB, OneDrive…).</p>
+      <p class="small muted">Dernière sauvegarde : ${lb ? new Date(lb).toLocaleString('fr-FR') : 'jamais'}</p>
+      <div class="row-btns"><button class="primary" data-a="backup">Télécharger une sauvegarde</button>
+      <label class="btn">Restaurer une sauvegarde…<input type="file" id="restore-file" accept=".json,application/json" hidden></label></div></div>
+    <div class="card"><h3>Exporter un compte (Excel / CSV)</h3>
+      <div class="row-btns"><select id="csv-acc">${D.accounts.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select><button data-a="csv" ${D.accounts.length ? '' : 'disabled'}>Exporter</button></div></div>
+    <div class="card"><h3>Informations</h3>
+      <p class="small">${D.accounts.length} compte(s), ${D.transactions.length} opération(s), ${D.categories.length} catégorie(s), ${D.schedules.length} échéance(s).</p>
+      <p class="small" id="persist-info"></p>
+      <button class="danger small-btn" data-a="wipe">Effacer toutes les données…</button></div>
+  </div>`;
+  if (navigator.storage && navigator.storage.persisted) navigator.storage.persisted().then(p => {
+    const el = $('#persist-info');
+    if (el) el.textContent = p ? 'Stockage protégé : le navigateur ne supprimera pas tes données.' : 'Stockage non protégé : installe l’application pour que le navigateur conserve tes données à coup sûr.';
+  });
+  $('#qif-file').onchange = e => prepareImport([...e.target.files]);
+  $('#restore-file').onchange = e => restoreBackup(e.target.files[0]);
+  m.onclick = e => {
+    const b = e.target.closest('[data-a]');
+    if (!b) return;
+    if (b.dataset.a === 'backup') exportBackup();
+    if (b.dataset.a === 'csv') exportCSV(acc($('#csv-acc').value));
+    if (b.dataset.a === 'wipe') {
+      if (!confirm('Effacer TOUTES les données de cet appareil ? Pense à faire une sauvegarde avant.')) return;
+      if (prompt('Pour confirmer, tape EFFACER') !== 'EFFACER') return;
+      D = emptyData(); persist(); go('#/');
+    }
+  };
+}
+
+function exportBackup() {
+  D.settings.lastBackup = new Date().toISOString();
+  persist();
+  download(`cap-comptes-sauvegarde-${todayISO()}.json`, JSON.stringify(D), 'application/json');
+  toast('Sauvegarde téléchargée.');
+  render();
+}
+
+async function restoreBackup(file) {
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    if (data.app !== 'cap-comptes' || !Array.isArray(data.transactions)) throw new Error('Ce fichier n’est pas une sauvegarde Cap Comptes.');
+    if (!confirm(`Remplacer les données actuelles par cette sauvegarde (${data.accounts.length} comptes, ${data.transactions.length} opérations, du ${new Date(data.updatedAt).toLocaleString('fr-FR')}) ?`)) return;
+    await IDB.set('avant-restauration', clone(D));
+    D = data;
+    await persist();
+    toast('Sauvegarde restaurée.');
+    go('#/');
+  } catch (e) { alert('Restauration impossible : ' + e.message); }
+}
+
+function exportCSV(a) {
+  if (!a) return;
+  const list = D.transactions.filter(t => t.accountId === a.id).sort(byDate);
+  let bal = a.opening || 0;
+  const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const n = c => (c / 100).toFixed(2).replace('.', ',');
+  const lines = [['Date', 'N°', 'Bénéficiaire', 'Catégorie', 'Mémo', 'Débit', 'Crédit', 'Solde', 'Pointage'].join(';')];
+  lines.push([frDate(a.openingDate), '', 'Solde initial', '', '', '', '', n(bal), ''].map(q).join(';'));
+  for (const t of list) {
+    bal += t.amount;
+    const catTxt = t.splits && t.splits.length > 1 ? t.splits.map(s => `${s.cat ? catPath(s.cat) : '(sans)'} = ${n(Math.abs(s.amount))}`).join(' | ') : txnCatLabel(t);
+    lines.push([frDate(t.date), t.num, t.payee, catTxt, t.memo, t.amount < 0 ? n(-t.amount) : '', t.amount > 0 ? n(t.amount) : '', n(bal), t.status === 'R' ? 'R' : t.status === 'c' ? 'P' : ''].map(q).join(';'));
+  }
+  download(`${a.name.replace(/[^\w\-éèàêç ]/gi, '_')}-${todayISO()}.csv`, '\uFEFF' + lines.join('\r\n'), 'text/csv;charset=utf-8');
+}
+
+/* ---- Import QIF ---- */
+async function prepareImport(files) {
+  const items = [];
+  for (const file of files) {
+    const text = QIF.decode(await file.arrayBuffer());
+    const sections = QIF.parse(text);
+    sections.forEach((sec, i) => {
+      const name = sec.name || file.name.replace(/\.qif$/i, '') + (sections.length > 1 ? ` ${i + 1}` : '');
+      items.push({ file: file.name, sec, name, type: QIF.accountType(sec.type), order: QIF.detectOrder(sec.records.map(r => r.date)) });
+    });
+  }
+  const box = $('#qif-preview');
+  if (!items.length) { box.innerHTML = '<p class="notice warn">Aucune opération trouvée dans ce fichier.</p>'; return; }
+  box.innerHTML = items.map((it, i) => {
+    const dates = it.sec.records.map(r => QIF.parseDate(r.date, it.order)).filter(Boolean).sort();
+    const existing = accByName(it.name);
+    if (it.type === 'invest') return `<div class="imp-item"><b>${esc(it.name)}</b> — compte de placement : non pris en charge pour l’instant, ignoré.</div>`;
+    return `<div class="imp-item" data-i="${i}">
+      <div><b>${esc(it.file)}</b> — ${it.sec.records.length} opérations${dates.length ? `, du ${frDate(dates[0])} au ${frDate(dates[dates.length - 1])}` : ''}</div>
+      <div class="imp-grid">
+        <label>Importer dans<select data-f="target"><option value="new">Nouveau compte…</option>${D.accounts.map(a => `<option value="${a.id}" ${existing === a ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
+        <label data-newonly ${existing ? 'hidden' : ''}>Nom du nouveau compte<input data-f="name" value="${esc(it.name)}"></label>
+        <label data-newonly ${existing ? 'hidden' : ''}>Type<select data-f="type">${Object.entries(ACC_TYPES).map(([k, v]) => `<option value="${k}" ${k === it.type ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+        <label>Format des dates<select data-f="order"><option value="dmy" ${it.order === 'dmy' ? 'selected' : ''}>jour/mois/année</option><option value="mdy" ${it.order === 'mdy' ? 'selected' : ''}>mois/jour/année</option></select></label>
+      </div></div>`;
+  }).join('') + `<div class="row-btns"><button class="primary" id="do-import">Importer</button></div><div id="imp-result"></div>`;
+  box.onchange = e => {
+    if (e.target.dataset.f !== 'target') return;
+    $$('[data-newonly]', e.target.closest('.imp-item')).forEach(el => { el.hidden = e.target.value !== 'new'; });
+  };
+  $('#do-import').onclick = async () => {
+    const stats = { added: 0, dup: 0, errors: 0, newAccounts: [], splitXfers: 0, notes: [] };
+    await IDB.set('avant-import', clone(D));
+    for (const el of $$('.imp-item[data-i]', box)) {
+      const it = items[+el.dataset.i];
+      const g = f => $(`[data-f=${f}]`, el).value;
+      let target;
+      if (g('target') === 'new') {
+        const name = g('name').trim() || it.name;
+        target = accByName(name);
+        if (!target) { target = { id: uid(), name, type: g('type'), opening: 0, openingDate: null, closed: false }; D.accounts.push(target); stats.newAccounts.push(name); }
+      } else target = acc(g('target'));
+      importSection(it.sec, target, g('order'), stats);
+    }
+    await persist();
+    render();
+    // Le rendu a remplacé la page : on réaffiche le résultat
+    $('#qif-preview').innerHTML = `<div class="notice ok"><b>Import terminé.</b> ${stats.added} opération(s) importée(s)${stats.dup ? `, ${stats.dup} déjà présente(s) ignorée(s) ou rapprochée(s) avec un virement existant` : ''}${stats.errors ? `, ${stats.errors} ligne(s) illisible(s)` : ''}.
+      ${stats.newAccounts.length ? `<br>Comptes créés : ${stats.newAccounts.map(esc).join(', ')}.` : ''}
+      ${stats.splitXfers ? `<br>${stats.splitXfers} ligne(s) de ventilation étaient des virements : classées dans la catégorie « Virements internes ».` : ''}
+      ${stats.notes.map(n => '<br>' + esc(n)).join('')}
+      <br>Vérifie les soldes de chaque compte par rapport à Money.</div>`;
+  };
+}
+
+const OPENING_RE = /^(opening balance|solde (d['’])?ouverture|solde initial|solde d['’]ouverture)/i;
+
+function importSection(sec, target, order, stats) {
+  // Opérations déjà présentes dans le compte cible (pour éviter les doublons et relier les virements)
+  const keyOf = (date, amount, xAcc, payee) => xAcc ? `${date}|${amount}|x:${xAcc}` : `${date}|${amount}|p:${String(payee || '').trim().toLowerCase()}`;
+  const pool = new Map();
+  for (const t of D.transactions) {
+    if (t.accountId !== target.id) continue;
+    const k = keyOf(t.date, t.amount, t.transfer && t.transfer.accountId, t.payee);
+    if (!pool.has(k)) pool.set(k, []);
+    pool.get(k).push(t);
+  }
+  let first = true;
+  for (const r of sec.records) {
+    const date = QIF.parseDate(r.date, order);
+    const amount = parseAmount(r.amount);
+    if (!date || amount === null) { stats.errors++; continue; }
+    const L = (r.cat || '').trim();
+    const xm = /^\[(.*)\]$/.exec(L);
+    if (first && (OPENING_RE.test(r.payee || '') || (xm && xm[1].trim().toLowerCase() === target.name.toLowerCase()))) {
+      first = false;
+      if (!target.opening) { target.opening = amount; target.openingDate = date; }
+      else stats.notes.push(`Solde d’ouverture de « ${target.name} » déjà défini : celui du fichier (${money(amount)}) est ignoré.`);
+      continue;
+    }
+    first = false;
+    const status = QIF.status(r.status);
+    let xAcc = null;
+    if (xm && !(r.splits && r.splits.length)) {
+      const nm = xm[1].trim();
+      if (nm.toLowerCase() !== target.name.toLowerCase()) {
+        xAcc = accByName(nm);
+        if (!xAcc) { xAcc = { id: uid(), name: nm, type: 'courant', opening: 0, openingDate: null, closed: false }; D.accounts.push(xAcc); stats.newAccounts.push(nm); }
+      }
+    }
+    const k = keyOf(date, amount, xAcc && xAcc.id, r.payee);
+    const found = pool.get(k);
+    if (found && found.length) {
+      const t = found.shift();
+      if (t.transfer) { if (status) t.status = status; if (!t.num && r.num) t.num = r.num; if (!t.memo && r.memo) t.memo = r.memo; }
+      stats.dup++;
+      continue;
+    }
+    const base = { accountId: target.id, date, num: r.num || '', payee: r.payee || '', memo: r.memo || '', amount, splits: [], transfer: null };
+    if (xAcc) base.transfer = { accountId: xAcc.id };
+    else if (r.splits && r.splits.length) {
+      base.splits = r.splits.map(s => {
+        const sc = (s.cat || '').trim();
+        const sx = /^\[(.*)\]$/.exec(sc);
+        let c = null;
+        if (sx) { c = findCategory('Virements internes : ' + sx[1], true); stats.splitXfers++; }
+        else if (sc) c = findCategory(sc, true);
+        return { cat: c ? c.id : null, memo: s.memo || '', amount: parseAmount(s.amount) || 0 };
+      });
+      const diff = amount - base.splits.reduce((s, x) => s + x.amount, 0);
+      if (diff) base.splits.push({ cat: null, memo: 'Écart à l’import', amount: diff });
+    } else {
+      const c = L && !xm && L !== '--Split--' ? findCategory(L, true) : null;
+      base.splits = [{ cat: c ? c.id : null, amount, memo: '' }];
+    }
+    const t = saveTxn(base, null);
+    t.status = status;
+    stats.added++;
+  }
+}
+
+/* ================= Démarrage ================= */
+async function start() {
+  await loadData();
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  $('#menu-btn').onclick = () => document.body.classList.toggle('nav-open');
+  $('#scrim').onclick = () => document.body.classList.remove('nav-open');
+  $('#add-account').onclick = () => { document.body.classList.remove('nav-open'); accountDialog(null); };
+  window.addEventListener('hashchange', route);
+  route();
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+start();

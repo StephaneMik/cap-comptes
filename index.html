@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cap Comptes</title>
+<meta name="theme-color" content="#1f4e8c">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <button id="menu-btn" class="icon" aria-label="Menu">☰</button>
+  <a href="#/" class="brand">Cap Comptes</a>
+  <span id="top-title"></span>
+</header>
+<div id="scrim"></div>
+<aside id="sidebar">
+  <nav>
+    <a href="#/" data-view="home" class="nav-link">Accueil</a>
+    <div class="side-section">Comptes</div>
+    <div id="acc-list"></div>
+    <button id="add-account" class="side-add">+ Nouveau compte</button>
+    <div class="side-section">Outils</div>
+    <a href="#/echeancier" data-view="schedules" class="nav-link">Échéancier <span class="badge" id="due-badge" hidden></span></a>
+    <a href="#/categories" data-view="categories" class="nav-link">Catégories</a>
+    <a href="#/outils" data-view="tools" class="nav-link">Import et sauvegarde</a>
+  </nav>
+</aside>
+<main id="main"></main>
+<datalist id="dl-payees"></datalist>
+<datalist id="dl-cats"></datalist>
+<script src="qif.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
