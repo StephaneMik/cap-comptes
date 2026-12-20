@@ -282,10 +282,13 @@ function refreshLists() {
 function renderSidebar() {
   const open = D.accounts.filter(a => !a.closed);
   const due = dueSchedules().length;
-  $('#acc-list').innerHTML = open.map(a => {
+  const link = a => {
     const s = accountStats(a);
     return `<a href="#/compte/${a.id}" class="side-acc ${UI.accountId === a.id ? 'active' : ''}"><span>${esc(a.name)}</span><span class="${s.cur < 0 ? 'neg' : ''}">${money(s.cur)}</span></a>`;
-  }).join('') || '<p class="muted small pad">Aucun compte</p>';
+  };
+  const mine = open.filter(a => !a.excluded), others = open.filter(a => a.excluded);
+  $('#acc-list').innerHTML = (mine.map(link).join('') || '<p class="muted small pad">Aucun compte</p>') +
+    (others.length ? '<div class="side-section">Comptes de tiers</div>' + others.map(link).join('') : '');
   $$('#sidebar [data-view]').forEach(el => el.classList.toggle('active', el.dataset.view === UI.view));
   $('#due-badge').textContent = due || '';
   $('#due-badge').hidden = !due;
@@ -297,19 +300,22 @@ function viewHome(m) {
   const groups = {};
   for (const a of D.accounts) {
     if (a.closed && !UI.showClosed) continue;
-    (groups[a.type] = groups[a.type] || []).push(a);
+    const g = a.excluded ? 'tiers' : a.type;
+    (groups[g] = groups[g] || []).push(a);
   }
   let total = 0;
-  const groupHtml = Object.keys(ACC_TYPES).filter(k => groups[k]).map(k => {
+  const groupHtml = [...Object.keys(ACC_TYPES), 'tiers'].filter(k => groups[k]).map(k => {
     const rows = groups[k].map(a => {
       const s = accountStats(a);
-      if (!a.closed) total += s.cur;
+      if (!a.closed && !a.excluded) total += s.cur;
       return `<a class="acc-row ${a.closed ? 'closed' : ''}" href="#/compte/${a.id}">
         <span class="acc-name">${esc(a.name)}${a.closed ? ' <span class="tag">clos</span>' : ''}</span>
         <span class="acc-bal ${s.cur < 0 ? 'neg' : ''}">${money(s.cur)}</span>
         <span class="acc-fin muted small">${s.fin !== s.cur ? 'À venir : ' + money(s.fin) : ''}</span></a>`;
     }).join('');
-    return `<div class="card"><h3>${ACC_TYPES[k]}</h3>${rows}</div>`;
+    return k === 'tiers'
+      ? `<div class="card"><h3>Comptes de tiers <span class="muted small">(non comptés dans le total)</span></h3>${rows}</div>`
+      : `<div class="card"><h3>${ACC_TYPES[k]}</h3>${rows}</div>`;
   }).join('');
   const lb = D.settings.lastBackup;
   const backupOld = D.transactions.length && (!lb || (Date.now() - new Date(lb)) > 14 * 864e5);
@@ -344,9 +350,10 @@ function accountDialog(a) {
     <label>Type<select name="type">${Object.entries(ACC_TYPES).map(([k, v]) => `<option value="${k}" ${a && a.type === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
     <label>Solde initial<input name="opening" inputmode="decimal" value="${a ? amtInput(a.opening || 0) : '0,00'}"></label>
     <label>Date du solde initial<input type="date" name="openingDate" value="${a && a.openingDate || todayISO()}"></label>
+    <label class="check"><input type="checkbox" name="excluded" ${a && a.excluded ? 'checked' : ''}> Compte d’un tiers (ex. compte d’un enfant) : ne pas l’inclure dans mon total</label>
     ${isNew ? '' : `<label class="check"><input type="checkbox" name="closed" ${a.closed ? 'checked' : ''}> Compte clos (masqué dans la liste)</label>`}
     <div class="dlg-actions">
-      ${!isNew && !hasTx ? '<button type="button" class="danger" data-act="del">Supprimer</button>' : ''}
+      ${isNew ? '' : '<button type="button" class="danger" data-act="del">Supprimer…</button>'}
       <span class="spacer"></span>
       <button type="button" data-close>Annuler</button>
       <button type="submit" class="primary">Enregistrer</button>
@@ -361,15 +368,22 @@ function accountDialog(a) {
     const opening = parseAmount(f.opening.value);
     if (opening === null) { alert('Solde initial invalide.'); return; }
     const target = a || { id: uid() };
-    Object.assign(target, { name, type: f.type.value, opening, openingDate: f.openingDate.value || null, closed: f.closed ? f.closed.checked : false });
+    Object.assign(target, { name, type: f.type.value, opening, openingDate: f.openingDate.value || null, closed: f.closed ? f.closed.checked : false, excluded: f.excluded.checked });
     if (isNew) D.accounts.push(target);
     persist(); d.close();
     if (isNew) go('#/compte/' + target.id); else render();
   };
   const del = $('[data-act=del]', d);
   if (del) del.onclick = () => {
-    if (!confirm(`Supprimer le compte « ${a.name} » ?`)) return;
+    if (hasTx) {
+      const n = D.transactions.filter(t => t.accountId === a.id).length;
+      if (!confirm(`Supprimer le compte « ${a.name} » et ses ${n} opération(s) ?\nLes virements correspondants seront aussi supprimés des autres comptes.\n\nCette action est définitive (pense à faire une sauvegarde avant).`)) return;
+      const ids = [];
+      D.transactions.forEach(t => { if (t.accountId === a.id) { ids.push(t.id); if (t.transfer) ids.push(t.transfer.linkId); } });
+      removeTxns(ids);
+    } else if (!confirm(`Supprimer le compte « ${a.name} » ?`)) return;
     D.accounts = D.accounts.filter(x => x !== a);
+    D.schedules = D.schedules.filter(s => !(s.transfer && s.transfer.accountId === a.id));
     D.schedules = D.schedules.filter(s => s.accountId !== a.id);
     persist(); d.close(); go('#/');
   };
@@ -991,6 +1005,9 @@ function viewTools(m) {
       <p class="small muted">Les virements entre comptes sont reliés automatiquement. Une opération déjà présente n’est pas importée deux fois.</p>
       <input type="file" id="qif-file" accept=".qif,.QIF,text/plain" multiple>
       <div id="qif-preview"></div></div>
+    <div class="card" id="undo-import-card" hidden><h3>Annuler le dernier import</h3>
+      <p class="small">Revient exactement à l’état d’avant le dernier import (<span id="undo-import-date"></span>). Pratique pour recommencer un import avec d’autres réglages.</p>
+      <button class="danger" data-a="undo-import">Annuler le dernier import</button></div>
     <div class="card"><h3>Sauvegarde</h3>
       <p class="small">Tes données sont enregistrées uniquement sur cet appareil. Télécharge régulièrement une sauvegarde et range-la en lieu sûr (clé USB, OneDrive…).</p>
       <p class="small muted">Dernière sauvegarde : ${lb ? new Date(lb).toLocaleString('fr-FR') : 'jamais'}</p>
@@ -1007,6 +1024,12 @@ function viewTools(m) {
     const el = $('#persist-info');
     if (el) el.textContent = p ? 'Stockage protégé : le navigateur ne supprimera pas tes données.' : 'Stockage non protégé : installe l’application pour que le navigateur conserve tes données à coup sûr.';
   });
+  IDB.get('avant-import').then(prev => {
+    const card = $('#undo-import-card');
+    if (!prev || !card) return;
+    card.hidden = false;
+    $('#undo-import-date').textContent = 'import du ' + new Date(D.settings.lastImport || prev.updatedAt).toLocaleString('fr-FR');
+  });
   $('#qif-file').onchange = e => prepareImport([...e.target.files]);
   $('#restore-file').onchange = e => restoreBackup(e.target.files[0]);
   m.onclick = e => {
@@ -1014,6 +1037,14 @@ function viewTools(m) {
     if (!b) return;
     if (b.dataset.a === 'backup') exportBackup();
     if (b.dataset.a === 'csv') exportCSV(acc($('#csv-acc').value));
+    if (b.dataset.a === 'undo-import') {
+      IDB.get('avant-import').then(async prev => {
+        if (!prev) return;
+        if (!confirm('Revenir à l’état d’avant le dernier import ? Les saisies faites depuis cet import seront perdues.')) return;
+        D = prev; await persist(); await IDB.set('avant-import', null);
+        toast('Import annulé.'); render();
+      });
+    }
     if (b.dataset.a === 'wipe') {
       if (!confirm('Effacer TOUTES les données de cet appareil ? Pense à faire une sauvegarde avant.')) return;
       if (prompt('Pour confirmer, tape EFFACER') !== 'EFFACER') return;
@@ -1079,10 +1110,13 @@ async function prepareImport(files) {
     if (it.type === 'invest') return `<div class="imp-item"><b>${esc(it.name)}</b> — compte de placement : non pris en charge pour l’instant, ignoré.</div>`;
     return `<div class="imp-item" data-i="${i}">
       <div><b>${esc(it.file)}</b> — ${it.sec.records.length} opérations${dates.length ? `, du ${frDate(dates[0])} au ${frDate(dates[dates.length - 1])}` : ''}</div>
+      ${dates.length && dates[0] < '2002-01-01' ? `<div class="small muted">${dates[dates.length - 1] < '2002-01-01' ? 'Compte entièrement antérieur à l’euro' : 'Historique antérieur à 2002'} : si Money affiche ce compte en francs (F ou FRF), coche la conversion ci-dessous.</div>` : ''}
       <div class="imp-grid">
         <label>Importer dans<select data-f="target"><option value="new">Nouveau compte…</option>${D.accounts.map(a => `<option value="${a.id}" ${existing === a ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
         <label data-newonly ${existing ? 'hidden' : ''}>Nom du nouveau compte<input data-f="name" value="${esc(it.name)}"></label>
         <label data-newonly ${existing ? 'hidden' : ''}>Type<select data-f="type">${Object.entries(ACC_TYPES).map(([k, v]) => `<option value="${k}" ${k === it.type ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+        <label class="check"><input type="checkbox" data-f="frf"> Montants en francs : convertir en euros (÷ 6,55957)</label>
+        <label class="check" data-newonly ${existing ? 'hidden' : ''}><input type="checkbox" data-f="excl"> Compte d’un tiers (hors total)</label>
         <label>Format des dates<select data-f="order"><option value="dmy" ${it.order === 'dmy' ? 'selected' : ''}>jour/mois/année</option><option value="mdy" ${it.order === 'mdy' ? 'selected' : ''}>mois/jour/année</option></select></label>
       </div></div>`;
   }).join('') + `<div class="row-btns"><button class="primary" id="do-import">Importer</button></div><div id="imp-result"></div>`;
@@ -1096,14 +1130,17 @@ async function prepareImport(files) {
     for (const el of $$('.imp-item[data-i]', box)) {
       const it = items[+el.dataset.i];
       const g = f => $(`[data-f=${f}]`, el).value;
+      const chk = f => $(`[data-f=${f}]`, el).checked;
       let target;
       if (g('target') === 'new') {
         const name = g('name').trim() || it.name;
         target = accByName(name);
-        if (!target) { target = { id: uid(), name, type: g('type'), opening: 0, openingDate: null, closed: false }; D.accounts.push(target); stats.newAccounts.push(name); }
+        if (!target) { target = { id: uid(), name, type: g('type'), opening: 0, openingDate: null, closed: false, excluded: chk('excl') }; D.accounts.push(target); stats.newAccounts.push(name); }
+        else if (chk('excl')) target.excluded = true;
       } else target = acc(g('target'));
-      importSection(it.sec, target, g('order'), stats);
+      importSection(it.sec, target, g('order'), stats, chk('frf'));
     }
+    D.settings.lastImport = new Date().toISOString();
     await persist();
     render();
     // Le rendu a remplacé la page : on réaffiche le résultat
@@ -1117,7 +1154,9 @@ async function prepareImport(files) {
 
 const OPENING_RE = /^(opening balance|solde (d['’])?ouverture|solde initial|solde d['’]ouverture)/i;
 
-function importSection(sec, target, order, stats) {
+const FRF = 6.55957;
+function importSection(sec, target, order, stats, frf) {
+  const conv = v => (v === null || !frf ? v : Math.round(v / FRF));
   // Opérations déjà présentes dans le compte cible (pour éviter les doublons et relier les virements)
   const keyOf = (date, amount, xAcc, payee) => xAcc ? `${date}|${amount}|x:${xAcc}` : `${date}|${amount}|p:${String(payee || '').trim().toLowerCase()}`;
   const pool = new Map();
@@ -1130,7 +1169,7 @@ function importSection(sec, target, order, stats) {
   let first = true;
   for (const r of sec.records) {
     const date = QIF.parseDate(r.date, order);
-    const amount = parseAmount(r.amount);
+    const amount = conv(parseAmount(r.amount));
     if (!date || amount === null) { stats.errors++; continue; }
     const L = (r.cat || '').trim();
     const xm = /^\[(.*)\]$/.exec(L);
@@ -1151,7 +1190,11 @@ function importSection(sec, target, order, stats) {
       }
     }
     const k = keyOf(date, amount, xAcc && xAcc.id, r.payee);
-    const found = pool.get(k);
+    let found = pool.get(k);
+    // Virement entre un compte en francs et un compte en euros : tolérance d'arrondi de 2 centimes
+    for (let d = 1; xAcc && !(found && found.length) && d <= 2; d++) {
+      found = pool.get(keyOf(date, amount + d, xAcc.id)) || pool.get(keyOf(date, amount - d, xAcc.id));
+    }
     if (found && found.length) {
       const t = found.shift();
       if (t.transfer) { if (status) t.status = status; if (!t.num && r.num) t.num = r.num; if (!t.memo && r.memo) t.memo = r.memo; }
@@ -1167,10 +1210,13 @@ function importSection(sec, target, order, stats) {
         let c = null;
         if (sx) { c = findCategory('Virements internes : ' + sx[1], true); stats.splitXfers++; }
         else if (sc) c = findCategory(sc, true);
-        return { cat: c ? c.id : null, memo: s.memo || '', amount: parseAmount(s.amount) || 0 };
+        return { cat: c ? c.id : null, memo: s.memo || '', amount: conv(parseAmount(s.amount)) || 0 };
       });
       const diff = amount - base.splits.reduce((s, x) => s + x.amount, 0);
-      if (diff) base.splits.push({ cat: null, memo: 'Écart à l’import', amount: diff });
+      if (diff && frf && Math.abs(diff) <= base.splits.length) {
+        // Écart d'arrondi de la conversion : reporté sur la plus grosse ligne
+        base.splits.reduce((m, x) => (Math.abs(x.amount) > Math.abs(m.amount) ? x : m)).amount += diff;
+      } else if (diff) base.splits.push({ cat: null, memo: 'Écart à l’import', amount: diff });
     } else {
       const c = L && !xm && L !== '--Split--' ? findCategory(L, true) : null;
       base.splits = [{ cat: c ? c.id : null, amount, memo: '' }];
