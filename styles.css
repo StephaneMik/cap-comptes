@@ -584,3 +584,7 @@ table.reg .c-date { width: 114px; }
 .entry { border-bottom: 3px solid var(--blue); margin-bottom: 16px; }
 .register { background: var(--bg); }
 @media (max-width: 820px) { .entry { margin-bottom: 0; border-bottom: none; } }
+.due-sum { display: flex; flex-wrap: wrap; gap: 14px 40px; align-items: center; background: #FBF3DD; border-color: #EBD9A6; }
+.due-sum .big { font-size: 26px; font-weight: 700; }
+.ds-acc { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 4px 24px; flex: 1; }
+.ds-acc div { display: flex; justify-content: space-between; gap: 10px; border-bottom: 1px dotted #E4D3A0; padding: 2px 0; }

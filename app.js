@@ -73,7 +73,7 @@ function openDialog(html, cls = '') {
 }
 
 /* ================= Constantes ================= */
-const APP_VERSION = '17';
+const APP_VERSION = '18';
 const ACC_TYPES = { courant: 'Compte courant', epargne: 'Épargne', carte: 'Carte de crédit', especes: 'Espèces', autre: 'Autre' };
 const FREQS = { week: 'Hebdomadaire', '2week': 'Toutes les 2 semaines', month: 'Mensuelle', '2month': 'Tous les 2 mois', quarter: 'Trimestrielle', semester: 'Semestrielle', year: 'Annuelle' };
 const FREQ_MONTHS = { month: 1, '2month': 2, quarter: 3, semester: 6, year: 12 };
@@ -1083,7 +1083,7 @@ function renderRecBar(a) {
 /* ================= Formulaire de saisie (opération ou échéance) ================= */
 function mountEntryForm(container, o) {
   const isSched = o.mode === 'schedule';
-  const accOpts = D.accounts.filter(a => !a.closed).map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('');
+  const accOpts = (() => { const g = accountGroups(); return [...g.courant, ...g.epargne, ...g.tiers]; })().map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('');
   container.innerHTML = `<form class="ef" novalidate autocomplete="off">
     <div class="ef-head">
       <div class="ef-tabs"><button type="button" data-kind="debit">Débit</button><button type="button" data-kind="credit">Crédit</button><button type="button" data-kind="transfer">Virement</button></div>
@@ -1118,7 +1118,7 @@ function mountEntryForm(container, o) {
 
   function refreshXacc() {
     const cur = curAcc(), v = f.xacc.value;
-    f.xacc.innerHTML = D.accounts.filter(a => a.id !== cur && (!a.closed || a.id === v)).map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('');
+    f.xacc.innerHTML = sortedAccounts().filter(a => a.id !== cur && (!a.closed || a.id === v)).map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('');
     if (v) f.xacc.value = v;
   }
   function applyKind() {
@@ -1140,7 +1140,7 @@ function mountEntryForm(container, o) {
     const src = item || prefill || null;
     st.splits = null; msg('');
     f.reset();
-    if (f.account) f.account.value = (src && src.accountId) || o.accountId || (D.accounts.find(a => !a.closed) || {}).id || '';
+    if (f.account) f.account.value = (src && src.accountId) || o.accountId || mainAccountId();
     refreshXacc();
     if (!src) {
       st.kind = 'debit';
@@ -1320,7 +1320,7 @@ function mountEntryForm(container, o) {
     if (last.transfer && last.transfer.accountId === curAcc()) return;
     load(null, last);
     f.date.value = date; f.num.value = num; f.payee.value = payee; f.memo.value = '';
-    f.amount.select();
+    if (st.kind !== 'transfer' && !f.cat.disabled) f.cat.select(); else f.amount.select();
   });
 
   load(o.item || null, o.prefill || null);
@@ -1364,6 +1364,12 @@ function completeOnTab(input, options) {
       || list.find(o => normName(o).includes(v));
     if (pick) input.value = pick;
   });
+}
+
+/** Compte principal = le premier compte courant ouvert, dans l'ordre choisi avec « Organiser les comptes ». */
+function mainAccountId() {
+  const g = accountGroups();
+  return ((g.courant[0] || g.epargne[0] || D.accounts.find(a => !a.closed)) || {}).id || '';
 }
 
 /* ---- Ventilation ---- */
@@ -1488,6 +1494,20 @@ function viewSchedules(m) {
   m.innerHTML = `<div class="page">
     <div class="home-head"><div><h2>Opérations périodiques</h2><p class="muted small">Les échéances arrivées à date sont signalées. « Saisir » crée l’opération (modifiable avant validation) et passe à l’échéance suivante.</p></div>
       <div class="row-btns">${due.length ? `<button data-a="all">Tout saisir (${due.length})</button>` : ''}<button class="primary" data-a="new" ${D.accounts.length ? '' : 'disabled'}>+ Nouvelle échéance</button></div></div>
+    ${due.length ? (() => {
+      const eff = new Map();
+      const addE = (id, v) => { if (id) eff.set(id, (eff.get(id) || 0) + v); };
+      for (const x of due) {
+        addE(x.accountId, x.amount);
+        if (x.transfer) addE(x.transfer.accountId, -x.amount);
+        for (const sp of x.splits || []) if (sp.xfer) addE(sp.xfer, -sp.amount);
+      }
+      const rows = sortedAccounts().filter(a => eff.get(a.id));
+      const tot = rows.filter(a => !a.excluded).reduce((t, a) => t + eff.get(a.id), 0);
+      return `<div class="card due-sum"><div class="ds-main"><div class="muted small">${due.length} opération(s) en attente de saisie</div>
+        <div class="big ${tot < 0 ? 'neg' : 'pos'}">${money(tot)}</div><div class="muted small">effet total sur tes comptes (virements internes compensés)</div></div>
+        <div class="ds-acc">${rows.map(a => `<div><span>${esc(a.name)}</span><b class="${eff.get(a.id) < 0 ? 'neg' : 'pos'}">${money(eff.get(a.id))}</b></div>`).join('')}</div></div>`;
+    })() : ''}
     ${list.length ? `<div class="card table-card"><table class="list sched-tbl"><thead><tr><th>Prochaine</th><th>Compte</th><th>Bénéficiaire</th><th>Catégorie</th><th class="num">Montant</th><th>Fréquence</th><th></th></tr></thead><tbody>
     ${list.map(s => {
       const off = s.active === false;
