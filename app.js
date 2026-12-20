@@ -73,7 +73,7 @@ function openDialog(html, cls = '') {
 }
 
 /* ================= Constantes ================= */
-const APP_VERSION = '5';
+const APP_VERSION = '6';
 const ACC_TYPES = { courant: 'Compte courant', epargne: 'Épargne', carte: 'Carte de crédit', especes: 'Espèces', autre: 'Autre' };
 const FREQS = { week: 'Hebdomadaire', '2week': 'Toutes les 2 semaines', month: 'Mensuelle', '2month': 'Tous les 2 mois', quarter: 'Trimestrielle', semester: 'Semestrielle', year: 'Annuelle' };
 const FREQ_MONTHS = { month: 1, '2month': 2, quarter: 3, semester: 6, year: 12 };
@@ -1154,6 +1154,7 @@ async function prepareImport(files) {
         else if (chk('excl')) target.excluded = true;
       } else target = acc(g('target'));
       if (it.moneyName && normName(it.moneyName) !== normName(target.name)) target.qifName = it.moneyName;
+      if (chk('frf')) target.frf = true;
       jobs.push([it, target, g('order'), chk('frf')]);
     }
     for (const [it, target, order, frf] of jobs) importSection(it.sec, target, order, stats, frf, it.moneyName);
@@ -1189,8 +1190,9 @@ function importSection(sec, target, order, stats, frf, moneyName) {
   let first = true;
   for (const r of sec.records) {
     const date = QIF.parseDate(r.date, order);
-    const amount = conv(parseAmount(r.amount));
-    if (!date || amount === null) { stats.errors++; continue; }
+    const raw = parseAmount(r.amount);
+    if (!date || raw === null) { stats.errors++; continue; }
+    let amount = conv(raw);
     const L = (r.cat || '').trim();
     const xm = /^\[(.*)\]$/.exec(L);
     const selfRef = xm && [target.name, target.qifName, moneyName].some(n => n && baseName(n) === baseName(xm[1]));
@@ -1210,6 +1212,8 @@ function importSection(sec, target, order, stats, frf, moneyName) {
         if (!xAcc) { xAcc = { id: uid(), name: nm, type: 'courant', opening: 0, openingDate: null, closed: false }; D.accounts.push(xAcc); stats.newAccounts.push(nm); stats.placeholders.push(nm); }
       }
     }
+    // Compte en francs : Money enregistre les virements vers un compte en euros directement en euros
+    if (frf && xAcc && !xAcc.frf) amount = raw;
     const k = keyOf(date, amount, xAcc && xAcc.id, r.payee);
     let found = pool.get(k);
     // Virement entre un compte en francs et un compte en euros : tolérance d'arrondi de 2 centimes
