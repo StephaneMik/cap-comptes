@@ -73,7 +73,7 @@ function openDialog(html, cls = '') {
 }
 
 /* ================= Constantes ================= */
-const APP_VERSION = '12';
+const APP_VERSION = '13';
 const ACC_TYPES = { courant: 'Compte courant', epargne: 'Épargne', carte: 'Carte de crédit', especes: 'Espèces', autre: 'Autre' };
 const FREQS = { week: 'Hebdomadaire', '2week': 'Toutes les 2 semaines', month: 'Mensuelle', '2month': 'Tous les 2 mois', quarter: 'Trimestrielle', semester: 'Semestrielle', year: 'Annuelle' };
 const FREQ_MONTHS = { month: 1, '2month': 2, quarter: 3, semester: 6, year: 12 };
@@ -311,7 +311,7 @@ const dueSchedules = () => D.schedules.filter(s => s.active !== false && s.nextD
 function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
 function route() {
   const [v, id] = location.hash.replace(/^#\/?/, '').split('/');
-  UI.view = { compte: 'register', echeancier: 'schedules', categories: 'categories', categorie: 'catdetail', beneficiaires: 'payees', beneficiaire: 'payeedetail', outils: 'tools', recherche: 'search' }[v] || 'home';
+  UI.view = { compte: 'register', echeancier: 'schedules', categories: 'categories', categorie: 'catdetail', beneficiaires: 'payees', beneficiaire: 'payeedetail', outils: 'tools', recherche: 'search', aide: 'help' }[v] || 'home';
   UI.accountId = v === 'compte' ? id : null;
   UI.catId = v === 'categorie' ? id : null;
   UI.payee = v === 'beneficiaire' ? decodeURIComponent(id || '') : null;
@@ -339,8 +339,9 @@ function render() {
   else if (UI.view === 'payeedetail') viewPayeeDetail(m, UI.payee);
   else if (UI.view === 'tools') viewTools(m);
   else if (UI.view === 'search') viewSearch(m);
+  else if (UI.view === 'help') viewHelp(m);
   else viewHome(m);
-  $('#top-title').textContent = UI.view === 'register' ? acc(UI.accountId).name : { home: 'Accueil', schedules: 'Échéancier', categories: 'Catégories', catdetail: 'Catégorie', payees: 'Bénéficiaires', payeedetail: 'Bénéficiaire', tools: 'Import et sauvegarde', search: 'Recherche' }[UI.view];
+  $('#top-title').textContent = UI.view === 'register' ? acc(UI.accountId).name : { home: 'Accueil', schedules: 'Échéancier', categories: 'Catégories', catdetail: 'Catégorie', payees: 'Bénéficiaires', payeedetail: 'Bénéficiaire', tools: 'Import et sauvegarde', search: 'Recherche', help: 'Comment ça marche ?' }[UI.view];
 }
 
 function refreshLists() {
@@ -1586,6 +1587,60 @@ function deleteCategoryDialog(c, u) {
     D.categories = D.categories.filter(x => x !== c);
     persist(); d.close(); render();
   };
+}
+
+/* ================= Aide : comment ça marche ================= */
+function viewHelp(m) {
+  const lb = D.settings.lastBackup;
+  m.innerHTML = `<div class="page help">
+    <div><h2>Comment ça marche ?</h2>
+      <p class="lead">Cap Comptes fonctionne comme Money : <b>l’application et tes données sont chez toi</b>, sur ton PC et sur ton téléphone. Deux services gratuits l’accompagnent : <b>GitHub</b> livre l’application, <b>Dropbox</b> transporte une copie <b>chiffrée</b> de tes comptes d’un appareil à l’autre.</p></div>
+
+    <div class="card"><h3>Le schéma en une image</h3>
+      <div class="help-schema">
+        <div class="hs-box gh"><div class="hs-ico">📦</div><b>GitHub</b><span>Le « magasin » qui fournit l’application (le programme).</span><span class="hs-tag">Aucune donnée personnelle</span></div>
+        <div class="hs-arrow"><span>livre l’application<br>(et ses mises à jour)</span>➜</div>
+        <div class="hs-box dev"><div class="hs-ico">💻 📱</div><b>Ton PC et ton téléphone</b><span>L’application tourne dans le navigateur. <b>Tes comptes y sont enregistrés</b>, comme le fichier .mny de Money.</span><span class="hs-tag ok">Tes données, en clair, chez toi</span></div>
+        <div class="hs-arrow"><span>copie chiffrée<br>dans les 2 sens</span>⇄</div>
+        <div class="hs-box db"><div class="hs-ico">🔒</div><b>Dropbox</b><span>La « boîte aux lettres » qui fait passer tes comptes du PC au téléphone et inversement.</span><span class="hs-tag">Un fichier chiffré, illisible sans ton mot de passe</span></div>
+      </div></div>
+
+    <div class="card"><h3>Où sont mes données ?</h3>
+      <table class="list help-tbl"><thead><tr><th>Endroit</th><th>Ce qui s’y trouve</th><th>Qui peut le lire ?</th></tr></thead><tbody>
+        <tr><td data-l="Endroit"><b>Ton PC</b> (dans le navigateur, rattaché à l’adresse de l’application)</td><td data-l="Contenu">Tous tes comptes et opérations</td><td data-l="Lisible par">Toute personne qui utilise ta session Windows</td></tr>
+        <tr><td data-l="Endroit"><b>Ton téléphone</b> (idem)</td><td data-l="Contenu">Une copie identique, tenue à jour par la synchronisation</td><td data-l="Lisible par">Toute personne qui a ton téléphone déverrouillé</td></tr>
+        <tr><td data-l="Endroit"><b>Dropbox</b> (dossier « Applications »)</td><td data-l="Contenu">Un seul fichier <code>cap-comptes.ccx</code>, chiffré</td><td data-l="Lisible par">Personne sans ton mot de passe de synchronisation, ni Dropbox, ni GitHub, ni Claude</td></tr>
+        <tr><td data-l="Endroit"><b>Tes sauvegardes</b> (fichiers <code>cap-comptes-sauvegarde-….json</code>)</td><td data-l="Contenu">Une copie complète à une date donnée</td><td data-l="Lisible par">Quiconque a le fichier (il n’est <b>pas</b> chiffré) : range-le en lieu sûr</td></tr>
+        <tr><td data-l="Endroit"><b>GitHub</b></td><td data-l="Contenu">Uniquement le programme (le même pour tout le monde)</td><td data-l="Lisible par">Tout le monde, mais il ne contient <b>rien</b> de personnel</td></tr>
+      </tbody></table></div>
+
+    <div class="card"><h3>Le niveau de sécurité</h3>
+      <ul class="help-list">
+        <li><b>Pas de serveur intermédiaire.</b> Aucun service ne reçoit tes comptes en clair : ni GitHub, ni Dropbox, ni Anthropic (Claude), ni moi. Les échanges passent en HTTPS.</li>
+        <li><b>Chiffrement fort sur Dropbox.</b> AES-256-GCM (le standard des banques), avec une clé tirée de ton mot de passe par 600 000 calculs PBKDF2. Ce réglage suit les recommandations actuelles et rend chaque essai de mot de passe très coûteux pour un pirate.</li>
+        <li><b>Accès Dropbox limité.</b> L’application ne voit que son propre dossier, jamais le reste de ton Dropbox. Tu peux lui retirer l’accès à tout moment dans les réglages Dropbox (« Applications connectées »).</li>
+        <li><b>Le point faible, ce sont les appareils.</b> Sur le PC et le téléphone, les données ne sont pas chiffrées, comme dans Money. Leur protection repose sur le mot de passe de ta session Windows et sur le verrouillage de ton téléphone.</li>
+        <li><b>La solidité dépend de ton mot de passe de synchronisation.</b> Préfère une phrase de 4 ou 5 mots (ex. : « cheval-bleu-marche-lentement »). <b>S’il est perdu, le fichier Dropbox est illisible</b>, mais tes données restent sur tes appareils et dans tes sauvegardes.</li>
+      </ul>
+      <p class="small"><b>Conseils :</b> active la <b>validation en deux étapes</b> sur tes comptes GitHub et Dropbox, garde un code de verrouillage sur ton téléphone, et range tes fichiers de sauvegarde en lieu sûr.</p></div>
+
+    <div class="card"><h3>Que se passe-t-il si… ?</h3>
+      <dl class="help-faq">
+        <dt>Je saisis une opération sur le téléphone</dt><dd>Elle est envoyée chiffrée sur Dropbox quelques secondes après. Le PC la récupère à sa prochaine ouverture, ou dès que tu reviens dessus.</dd>
+        <dt>Je n’ai pas de réseau</dt><dd>L’application fonctionne normalement. Le badge en haut indique « Hors ligne », et l’envoi se fait au retour du réseau.</dd>
+        <dt>J’ai modifié sur les deux appareils sans réseau</dt><dd>L’application te demande quelle version garder. L’autre est gardée en copie de secours sur l’appareil.</dd>
+        <dt>Je perds ou je change de téléphone</dt><dd>Sur le nouveau : ouvre l’application, « Connecter Dropbox », saisis ton mot de passe, et tes comptes reviennent. Pour l’ancien, retire-lui l’accès dans Dropbox (« Applications connectées »).</dd>
+        <dt>GitHub ou Dropbox disparaissent un jour</dt><dd>Tes données restent sur tes appareils et dans tes sauvegardes. L’application installée continue de fonctionner hors ligne. On pourra la déplacer chez un autre hébergeur sans rien perdre.</dd>
+        <dt>Je vide les données de navigation du navigateur</dt><dd>Les comptes de cet appareil sont effacés. Il suffit de reconnecter Dropbox, ou de restaurer une sauvegarde. Pour éviter que le navigateur fasse le ménage tout seul, installe l’application (menu du navigateur → « Installer »).</dd>
+      </dl></div>
+
+    <div class="card"><h3>Sur cet appareil, maintenant</h3>
+      <p class="small">Synchronisation : <b>${Sync.ready ? 'active' : 'non activée'}</b> · Dernière sauvegarde : <b>${lb ? new Date(lb).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : 'jamais'}</b> · Stockage : <b id="help-persist">…</b><br>
+      ${D.accounts.length} comptes, ${D.transactions.length} opérations · Version ${APP_VERSION} de l’application</p>
+      <a class="btn" href="#/outils">Ouvrir « Import et sauvegarde »</a></div>
+  </div>`;
+  if (navigator.storage && navigator.storage.persisted) navigator.storage.persisted().then(p => { const e = $('#help-persist'); if (e) e.textContent = p ? 'protégé' : 'non protégé (installe l’application)'; });
+  else $('#help-persist').textContent = 'inconnu';
 }
 
 /* ================= Import / sauvegarde ================= */

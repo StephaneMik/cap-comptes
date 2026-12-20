@@ -537,3 +537,25 @@ table.reg tbody tr.flash { animation: flash 1.6s ease-out 2; }
 @media (max-width: 820px) { .sync-pill .txt { display: none; } .sync-pill { padding: 5px 10px; } }
 .topbar .brand { white-space: nowrap; flex-shrink: 0; }
 .topbar #top-title { min-width: 0; flex: 1; }
+
+/* ---- Aide ---- */
+.help .lead { font-size: 16px; line-height: 1.5; margin: 6px 0 0; }
+.help-schema { display: grid; grid-template-columns: 1fr auto 1.2fr auto 1fr; gap: 10px; align-items: stretch; }
+.hs-box { border: 1px solid var(--line); border-radius: 16px; padding: 14px; display: flex; flex-direction: column; gap: 6px; text-align: center; background: #FBFAF7; }
+.hs-box.dev { background: var(--blue-l); border-color: var(--blue-m); }
+.hs-box b { font-size: 16px; color: var(--ink); }
+.hs-box span { font-size: 13.5px; }
+.hs-ico { font-size: 26px; }
+.hs-tag { margin-top: auto; font-size: 12.5px !important; font-weight: 600; border-radius: 999px; padding: 3px 10px; background: var(--chip); color: #3C4A49; }
+.hs-tag.ok { background: #fff; color: var(--blue-d); }
+.hs-arrow { display: flex; flex-direction: column; justify-content: center; align-items: center; color: var(--blue); font-size: 26px; text-align: center; }
+.hs-arrow span { font-size: 12px; color: var(--muted); }
+.help-tbl td { vertical-align: top; font-size: 14px; }
+.help-list { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; line-height: 1.45; }
+.help-faq dt { font-weight: 650; color: var(--ink); margin-top: 10px; }
+.help-faq dd { margin: 2px 0 0; line-height: 1.45; }
+@media (max-width: 900px) {
+  .help-schema { grid-template-columns: 1fr; }
+  .hs-arrow { flex-direction: row; gap: 10px; font-size: 22px; }
+  .hs-arrow { transform: none; }
+}
