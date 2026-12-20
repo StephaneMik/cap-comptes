@@ -6,7 +6,7 @@
  * - Connexion OAuth 2 « PKCE » : aucun secret dans le code ; le jeton reste sur l'appareil.
  */
 const Sync = (() => {
-  const APP_KEY = '';                 // clé de l'application Dropbox (App key)
+  const APP_KEY = '84a71gw0mymtn4g';  // clé de l'application Dropbox (App key) — publique par nature
   const FILE = '/cap-comptes.ccx';    // fichier dans le dossier de l'application
   const ITER = 600000;                // itérations PBKDF2
   const REDIRECT = location.origin + location.pathname.replace(/index\.html$/, '');
