@@ -73,7 +73,7 @@ function openDialog(html, cls = '') {
 }
 
 /* ================= Constantes ================= */
-const APP_VERSION = '16';
+const APP_VERSION = '17';
 const ACC_TYPES = { courant: 'Compte courant', epargne: 'Épargne', carte: 'Carte de crédit', especes: 'Espèces', autre: 'Autre' };
 const FREQS = { week: 'Hebdomadaire', '2week': 'Toutes les 2 semaines', month: 'Mensuelle', '2month': 'Tous les 2 mois', quarter: 'Trimestrielle', semester: 'Semestrielle', year: 'Annuelle' };
 const FREQ_MONTHS = { month: 1, '2month': 2, quarter: 3, semester: 6, year: 12 };
@@ -344,10 +344,12 @@ function render() {
   $('#top-title').textContent = UI.view === 'register' ? acc(UI.accountId).name : { home: 'Accueil', schedules: 'Échéancier', categories: 'Catégories', catdetail: 'Catégorie', payees: 'Bénéficiaires', payeedetail: 'Bénéficiaire', tools: 'Import et sauvegarde', search: 'Recherche', help: 'Comment ça marche ?' }[UI.view];
 }
 
+let PAYEES = [];
 function refreshLists() {
   const payees = new Set();
   for (const t of D.transactions) if (t.payee) payees.add(t.payee);
-  $('#dl-payees').innerHTML = [...payees].sort((a, b) => a.localeCompare(b, 'fr')).map(p => `<option value="${esc(p)}">`).join('');
+  PAYEES = [...payees].sort((a, b) => a.localeCompare(b, 'fr')).map(p => ({ p, k: normName(p) }));
+  $('#dl-payees').innerHTML = PAYEES.map(x => `<option value="${esc(x.p)}">`).join('');
   $('#dl-cats').innerHTML = sortedCategories().map(c => `<option value="${esc(catPath(c.id))}">`).join('') +
     D.accounts.filter(a => !a.closed).map(a => `<option value="[${esc(a.name)}]">`).join('');
 }
@@ -1094,7 +1096,7 @@ function mountEntryForm(container, o) {
       ${isSched ? `<label class="g-acc">Compte<select name="account">${accOpts}</select></label>` : ''}
       <label class="g-date">${isSched ? 'Prochaine échéance' : 'Date'}<span class="date-row"><input name="date" class="dtxt" inputmode="numeric" placeholder="jj/mm/aaaa" autocomplete="off" title="Saisis le jour et le mois (ex. 0512 ou 5/12) : l’année en cours est ajoutée. Touches + et − : jour suivant / précédent."><button type="button" class="date-pick" tabindex="-1" title="Calendrier">📅</button><input type="date" class="date-hidden" tabindex="-1" aria-hidden="true"></span></label>
       <label class="g-num">N°<input name="num" maxlength="20"></label>
-      <label class="g-payee">Bénéficiaire<input name="payee" list="dl-payees"></label>
+      <label class="g-payee">Bénéficiaire<input name="payee" list="dl-pf-${o.mode}" autocomplete="off"><datalist id="dl-pf-${o.mode}"></datalist></label>
       <label class="g-cat only-cat">Catégorie<span class="cat-row"><input name="cat" list="dl-cats" placeholder="Catégorie : Sous-catégorie"><button type="button" class="ef-split">Ventiler…</button></span></label>
       <label class="g-cat only-xfer">Virement<span class="cat-row"><select name="xdir"><option value="to">vers</option><option value="from">depuis</option></select><select name="xacc"></select></span></label>
       <label class="g-amt">Montant<input name="amount" inputmode="decimal" placeholder="0,00"></label>
@@ -1105,7 +1107,7 @@ function mountEntryForm(container, o) {
     <div class="ef-msg" aria-live="polite"></div>
     <div class="ef-actions">
       <button type="submit" class="primary">Enregistrer</button>
-      <button type="button" class="ef-new">${isSched ? 'Annuler' : 'Nouvelle'}</button>
+      <button type="button" class="ef-new" title="Tout effacer sans enregistrer (Échap dans un champ vide)">Annuler</button>
       ${isSched ? '' : '<button type="button" class="ef-mksched" title="Créer une opération périodique à partir de celle-ci">Rendre périodique…</button>'}
     </div>
   </form>`;
@@ -1133,6 +1135,8 @@ function mountEntryForm(container, o) {
 
   function load(item, prefill) {
     st.item = item || null;
+    f.date.classList.remove('invalid');
+    const pd = $(`#dl-pf-${o.mode}`, f); if (pd) pd.innerHTML = '';
     const src = item || prefill || null;
     st.splits = null; msg('');
     f.reset();
@@ -1221,7 +1225,7 @@ function mountEntryForm(container, o) {
     }
     persist();
     if (o.onSaved) o.onSaved(base);
-    if (!o.keepAfterSave) { REG.selected = null; load(null); if (!isSched) f.payee.focus({ preventScroll: true }); }
+    if (!o.keepAfterSave) { REG.selected = null; load(null); if (!isSched) focusDate(); }
   };
 
   f.onclick = e => {
@@ -1229,7 +1233,7 @@ function mountEntryForm(container, o) {
     if (!b) return;
     if (b.dataset.kind) { st.kind = b.dataset.kind; applyKind(); return; }
     if (b.classList.contains('ef-split')) { splitDialog(f, st, applySplitUI); return; }
-    if (b.classList.contains('ef-new')) { if (isSched && o.onClose) { o.onClose(); return; } REG.selected = null; $$('#reg-body tr.sel').forEach(x => x.classList.remove('sel')); load(null); return; }
+    if (b.classList.contains('ef-new')) { if (isSched && o.onClose) { o.onClose(); return; } REG.selected = null; $$('#reg-body tr.sel').forEach(x => x.classList.remove('sel')); load(null); focusDate(); return; }
     if (b.classList.contains('ef-close')) { if (o.onClose) o.onClose(); return; }
     if (b.classList.contains('ef-mksched')) {
       const base = collect();
@@ -1253,7 +1257,14 @@ function mountEntryForm(container, o) {
     }
   };
   f.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && o.onClose) o.onClose();
+    // Échap : efface le champ en cours ; dans un champ vide, abandonne la saisie (ferme le formulaire sur mobile)
+    if (e.key === 'Escape') {
+      const el = e.target;
+      if (el.matches('input:not([type=checkbox]):not([type=date])') && el.value && !el.disabled) { e.preventDefault(); el.value = ''; el.classList.remove('invalid'); msg(''); return; }
+      if (o.onClose && matchMedia('(max-width: 820px)').matches) o.onClose();
+      else if (!isSched) { REG.selected = null; $$('#reg-body tr.sel').forEach(x => x.classList.remove('sel')); load(null); focusDate(); }
+      return;
+    }
     // Ctrl+Tab : champ précédent (comme Maj+Tab), quand le navigateur laisse passer ce raccourci
     if (e.key === 'Tab' && e.ctrlKey) {
       const els = $$('input:not([type=hidden]):not([tabindex="-1"]), select, button:not([tabindex="-1"])', f).filter(x => x.offsetParent && !x.disabled);
@@ -1262,14 +1273,25 @@ function mountEntryForm(container, o) {
     }
   });
   // ---- Date : saisie au clavier, année en cours ajoutée d'office, + / − pour changer de jour
-  const normDate = () => { const iso = parseFrDate(f.date.value); if (iso) f.date.value = frDate(iso); return iso; };
+  function focusDate() { if (matchMedia('(max-width: 820px)').matches) return; f.date.focus({ preventScroll: true }); f.date.select(); }
+  const normDate = () => {
+    const iso = parseFrDate(f.date.value);
+    if (iso) { f.date.value = frDate(iso); f.date.classList.remove('invalid'); if (/^Date/.test($('.ef-msg', f).textContent)) msg(''); }
+    else { f.date.classList.add('invalid'); msg('Date invalide : saisis jj/mm (ex. 0512 ou 5/12) ou jj/mm/aaaa.'); }
+    return iso;
+  };
   f.date.addEventListener('blur', normDate);
+  // Toute frappe remplace la date proposée : le champ est entièrement sélectionné quand on y entre
+  f.date.addEventListener('focus', () => { const v = f.date.value; f.date.select(); setTimeout(() => { if (document.activeElement === f.date && f.date.value === v) f.date.select(); }, 0); });
+  f.date.addEventListener('mouseup', e => { if (f.date.selectionStart === f.date.selectionEnd && f.date.dataset.sel !== '1') { e.preventDefault(); f.date.select(); f.date.dataset.sel = '1'; } });
+  f.date.addEventListener('blur', () => { f.date.dataset.sel = ''; });
   f.date.addEventListener('keydown', e => {
     if (e.key === '+' || e.key === '-' || e.key === 'Add' || e.key === 'Subtract') {
       e.preventDefault();
       const iso = parseFrDate(f.date.value) || todayISO();
       f.date.value = frDate(addDaysISO(iso, e.key === '+' || e.key === 'Add' ? 1 : -1));
     } else if (e.key === 'Enter') normDate();
+    else if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !normDate()) { e.preventDefault(); f.date.select(); }
   });
   const dh = $('.date-hidden', f);
   $('.date-pick', f).onclick = () => {
@@ -1278,7 +1300,11 @@ function mountEntryForm(container, o) {
   };
   dh.onchange = () => { if (dh.value) { f.date.value = frDate(dh.value); f.num.focus(); } };
   // ---- Tab complète le bénéficiaire et la catégorie avec la première proposition
-  completeOnTab(f.payee, () => $$('#dl-payees option').map(o => o.value));
+  // Bénéficiaire : seules les propositions qui COMMENCENT par le texte saisi
+  const pdl = $(`#dl-pf-${o.mode}`, f);
+  const prefixPayees = () => { const v = normName(f.payee.value); return v ? PAYEES.filter(x => x.k.startsWith(v)).map(x => x.p) : []; };
+  f.payee.addEventListener('input', () => { pdl.innerHTML = prefixPayees().slice(0, 60).map(p => `<option value="${esc(p)}">`).join(''); });
+  completeOnTab(f.payee, prefixPayees);
   completeOnTab(f.cat, () => $$('#dl-cats option').map(o => o.value));
   if (f.account) f.account.onchange = refreshXacc;
 
