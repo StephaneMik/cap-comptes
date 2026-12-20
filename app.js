@@ -73,7 +73,7 @@ function openDialog(html, cls = '') {
 }
 
 /* ================= Constantes ================= */
-const APP_VERSION = '10';
+const APP_VERSION = '11';
 const ACC_TYPES = { courant: 'Compte courant', epargne: 'Épargne', carte: 'Carte de crédit', especes: 'Espèces', autre: 'Autre' };
 const FREQS = { week: 'Hebdomadaire', '2week': 'Toutes les 2 semaines', month: 'Mensuelle', '2month': 'Tous les 2 mois', quarter: 'Trimestrielle', semester: 'Semestrielle', year: 'Annuelle' };
 const FREQ_MONTHS = { month: 1, '2month': 2, quarter: 3, semester: 6, year: 12 };
@@ -323,6 +323,7 @@ function render() {
   renderSidebar();
   const m = $('#main');
   m.scrollTop = 0;
+  m.onclick = null; m.oncontextmenu = null;
   if (UI.view === 'register') viewRegister(m, acc(UI.accountId));
   else if (UI.view === 'schedules') viewSchedules(m);
   else if (UI.view === 'categories') viewCategories(m);
@@ -363,47 +364,130 @@ function renderSidebar() {
 }
 
 /* ================= Accueil ================= */
+const MONTHS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+const monthEnd = ym => { const [y, m] = ym.split('-').map(Number); return isoOf(new Date(y, m, 0)); };
+const HOME_PERIODS = { month: 'Ce mois', prevmonth: 'Mois précédent', '3m': '3 derniers mois', year: 'Cette année', prevyear: 'Année précédente', '12m': '12 derniers mois', custom: 'Personnalisée' };
+function homeRange(p) {
+  const td = todayISO(), ym = td.slice(0, 7), y = Number(td.slice(0, 4));
+  const first = ym + '-01';
+  switch (p.k) {
+    case 'month': return [first, monthEnd(ym)];
+    case 'prevmonth': { const f = addMonthsISO(first, -1); return [f, monthEnd(f.slice(0, 7))]; }
+    case '3m': return [addMonthsISO(first, -2), monthEnd(ym)];
+    case '12m': return [addMonthsISO(first, -11), monthEnd(ym)];
+    case 'prevyear': return [`${y - 1}-01-01`, `${y - 1}-12-31`];
+    case 'custom': return [p.from || first, p.to || monthEnd(ym)];
+    default: return [`${y}-01-01`, `${y}-12-31`];
+  }
+}
+/** Agrège les opérations (hors virements et comptes de tiers) par catégorie principale et sous-catégorie. */
+function aggregateCats(from, to) {
+  const skip = new Set(D.accounts.filter(a => a.excluded).map(a => a.id));
+  const tops = new Map();
+  for (const t of D.transactions) {
+    if (t.date < from || t.date > to || t.transfer || skip.has(t.accountId)) continue;
+    for (const sp of t.splits || []) {
+      if (sp.xfer) continue;
+      const c = sp.cat ? cat(sp.cat) : null;
+      const topId = c ? (c.parentId || c.id) : '';
+      const e = tops.get(topId) || { id: topId, total: 0, n: 0, subs: new Map() };
+      e.total += sp.amount; e.n++;
+      const subId = c && c.parentId ? c.id : '';
+      e.subs.set(subId, (e.subs.get(subId) || 0) + sp.amount);
+      tops.set(topId, e);
+    }
+  }
+  const list = [...tops.values()].filter(e => e.total !== 0);
+  const inc = list.filter(e => e.total > 0).sort((x, y) => y.total - x.total);
+  const exp = list.filter(e => e.total < 0).sort((x, y) => x.total - y.total);
+  return { inc, exp, totInc: inc.reduce((s, e) => s + e.total, 0), totExp: exp.reduce((s, e) => s + e.total, 0) };
+}
+
 function viewHome(m) {
   const due = dueSchedules();
-  const groups = accountGroups(UI.showClosed);
-  let total = 0, totalCur = 0;
-  const groupHtml = ['courant', 'epargne', 'tiers'].filter(k => groups[k].length).map(k => {
-    let sub = 0;
-    const rows = groups[k].map(a => {
-      const s = accountStats(a);
-      if (!a.closed) { sub += s.fin; if (!a.excluded) { total += s.fin; totalCur += s.cur; } }
-      return `<a class="acc-row ${a.closed ? 'closed' : ''}" href="#/compte/${a.id}">
-        <span class="acc-name">${esc(a.name)}${a.closed ? ' <span class="tag">clos</span>' : ''}</span>
-        <span class="acc-bal ${s.fin < 0 ? 'neg' : ''}">${money(s.fin)}</span>
-        <span class="acc-fin muted small">${s.fin !== s.cur ? 'Solde à date : ' + money(s.cur) : ''}</span></a>`;
-    }).join('');
-    const title = k === 'tiers' ? 'Comptes de tiers <span class="muted small">(non comptés dans le total)</span>' : GROUPS[k];
-    return `<div class="card acc-group"><h3><span>${title}</span></h3>${rows}
-      <div class="grp-foot"><span>Total ${k === 'tiers' ? 'des comptes de tiers' : GROUPS[k].toLowerCase()}</span><span class="grp-total ${sub < 0 ? 'neg' : ''}">${money(sub)}</span></div></div>`;
-  }).join('');
+  const groups = accountGroups(false);
+  if (!D.accounts.length) {
+    m.innerHTML = `<div class="page"><div class="card empty"><h3>Bienvenue dans Cap Comptes</h3><p>Pour commencer, crée un compte ou importe tes comptes depuis Money (fichiers QIF).</p>
+      <div class="row-btns"><button data-act="new-acc" class="primary">Créer un compte</button><a class="btn" href="#/outils">Importer depuis Money</a></div></div></div>`;
+    m.onclick = e => { if (e.target.closest('[data-act=new-acc]')) accountDialog(null); };
+    return;
+  }
+  const sumG = (list, k) => list.filter(a => !a.closed).reduce((t, a) => t + accountStats(a)[k], 0);
+  const totFin = sumG(groups.courant, 'fin') + sumG(groups.epargne, 'fin'), totCur = sumG(groups.courant, 'cur') + sumG(groups.epargne, 'cur');
+  const P = D.settings.homePer || (D.settings.homePer = { k: 'year' });
+  const [from, to] = homeRange(P);
+  const ag = aggregateCats(from, to);
+  const net = ag.totInc + ag.totExp;
   const lb = D.settings.lastBackup;
   const backupOld = D.transactions.length && (!lb || (Date.now() - new Date(lb)) > 14 * 864e5);
-  m.innerHTML = `<div class="page">
-    ${backupOld ? `<div class="notice warn">Dernière sauvegarde : ${lb ? frDate(lb.slice(0, 10)) : 'jamais'}. <button data-act="backup" class="small-btn">Sauvegarder maintenant</button></div>` : ''}
-    ${due.length ? `<div class="card due"><h3>Opérations périodiques à saisir (${due.length})</h3>
-      ${due.slice(0, 8).map(s => `<div class="due-row"><span>${frDate(s.nextDate)}</span><span>${esc(s.payee || txnCatLabel(s))}</span><span class="${s.amount < 0 ? 'neg' : 'pos'}">${money(s.amount)}</span></div>`).join('')}
-      <a class="btn" href="#/echeancier">Ouvrir l’échéancier</a></div>` : ''}
-    <div class="home-head"><div><div class="muted small">Total des comptes ouverts (avec les opérations à venir)</div><div class="big ${total < 0 ? 'neg' : ''}">${money(total)}</div>
-      ${total !== totalCur ? `<div class="muted small">Solde à date : ${money(totalCur)}</div>` : ''}</div>
-      <div class="row-btns"><button data-act="org">Organiser les comptes</button><button data-act="new-acc" class="primary">+ Nouveau compte</button></div></div>
-    ${groupHtml || `<div class="card empty"><h3>Bienvenue dans Cap Comptes</h3><p>Pour commencer, crée un compte ou importe tes comptes depuis Money (fichiers QIF).</p>
-      <div class="row-btns"><button data-act="new-acc" class="primary">Créer un compte</button><a class="btn" href="#/outils">Importer depuis Money</a></div></div>`}
-    ${D.accounts.some(a => a.closed) ? `<label class="small muted"><input type="checkbox" id="show-closed" ${UI.showClosed ? 'checked' : ''}> Afficher les comptes clos</label>` : ''}
+  const kpi = (label, val, sub, cls = '') => `<div class="kpi ${cls}"><div class="l">${label}</div><div class="v ${val < 0 ? 'neg' : ''}">${money(val)}</div><div class="d">${sub || '&nbsp;'}</div></div>`;
+  const catName = id => (id ? (cat(id) || { name: '?' }).name : '(Non catégorisé)');
+  const block = (title, list, total, kind) => `<div class="card dash-cat ${kind}">
+      <div class="dc-head"><h3>${title}</h3><span class="dc-tot ${total < 0 ? 'neg' : 'pos'}">${money(total)}</span></div>
+      ${list.length ? list.map(e => {
+        const pct = total ? Math.round(e.total / total * 1000) / 10 : 0;
+        const subs = [...e.subs.entries()].filter(([, v]) => v !== 0).sort((x, y) => Math.abs(y[1]) - Math.abs(x[1]));
+        const hasSubs = subs.length > 1 || (subs.length === 1 && subs[0][0] !== '');
+        return `<div class="dc-row ${hasSubs ? 'has-subs' : ''}" data-top="${e.id}">
+          <span class="dc-name">${hasSubs ? '<span class="car">▸</span>' : '<span class="car"></span>'}${esc(catName(e.id))}</span>
+          <span class="dc-bar"><i style="width:${Math.max(1, Math.min(100, pct))}%"></i></span>
+          <span class="dc-pct">${String(pct).replace('.', ',')} %</span>
+          <span class="dc-amt">${money(e.total)}</span>
+          ${e.id ? `<a class="dc-go" href="#/categorie/${e.id}" title="Voir les opérations">›</a>` : '<span></span>'}</div>
+          ${hasSubs ? `<div class="dc-subs" hidden>${subs.map(([sid, v]) => `<div class="dc-sub"><span>${sid ? esc(cat(sid).name) : '(sans sous-catégorie)'}</span><span class="dc-amt ${v < 0 ? 'neg' : 'pos'}">${money(v)}</span>${sid ? `<a class="dc-go" href="#/categorie/${sid}" title="Voir les opérations">›</a>` : '<span></span>'}</div>`).join('')}</div>` : ''}`;
+      }).join('') : '<p class="muted small">Aucune opération sur la période.</p>'}
+    </div>`;
+  // Évolution sur 12 mois
+  const td = todayISO(), months = [];
+  for (let i = 11; i >= 0; i--) months.push(addMonthsISO(td.slice(0, 7) + '-01', -i).slice(0, 7));
+  const mStats = months.map(ym => { const r = aggregateCats(ym + '-01', monthEnd(ym)); return { ym, inc: r.totInc, exp: -r.totExp }; });
+  const maxV = Math.max(1, ...mStats.map(x => Math.max(x.inc, x.exp)));
+  const W = Math.max(320, Math.min(1600, (m.clientWidth || 1200) - 70)), H = W < 600 ? 140 : 210, pad = W < 600 ? 4 : 24, bw = (W - pad * 2) / 12;
+  const chart = `<svg class="dash-chart" viewBox="0 0 ${W} ${H + 26}" role="img" aria-label="Revenus et dépenses des 12 derniers mois">
+    <line x1="${pad}" x2="${W - pad}" y1="${H}" y2="${H}" class="axis"/>
+    ${mStats.map((x, i) => {
+      const x0 = pad + i * bw, hI = x.inc / maxV * (H - 14), hE = x.exp / maxV * (H - 14), on = from === x.ym + '-01' && to === monthEnd(x.ym);
+      return `<g class="mo ${on ? 'on' : ''}" data-ym="${x.ym}"><title>${MONTHS[Number(x.ym.slice(5)) - 1]} ${x.ym.slice(0, 4)} — revenus ${money(x.inc)}, dépenses ${money(x.exp)}</title>
+        <rect class="hit" x="${x0}" y="0" width="${bw}" height="${H + 26}"/>
+        <rect class="inc" x="${x0 + bw * .18}" y="${H - hI}" width="${bw * .3}" height="${hI}" rx="3"/>
+        <rect class="exp" x="${x0 + bw * .52}" y="${H - hE}" width="${bw * .3}" height="${hE}" rx="3"/>
+        <text x="${x0 + bw / 2}" y="${H + 18}" text-anchor="middle">${W < 600 ? MONTHS[Number(x.ym.slice(5)) - 1].slice(0, 1).toUpperCase() : MONTHS[Number(x.ym.slice(5)) - 1]}</text></g>`;
+    }).join('')}</svg>`;
+  m.innerHTML = `<div class="page dash">
+    ${backupOld ? `<div class="notice warn">Dernière sauvegarde : ${lb ? new Date(lb).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : 'jamais'}. <button data-act="backup" class="small-btn">Sauvegarder maintenant</button></div>` : ''}
+    ${due.length ? `<div class="notice">${due.length} opération(s) périodique(s) à saisir. <a href="#/echeancier">Ouvrir l’échéancier</a></div>` : ''}
+    <div class="kpis">
+      ${kpi('Total des comptes', totFin, totFin !== totCur ? 'Solde à date : ' + money(totCur) : 'avec les opérations à venir', 'hero')}
+      ${kpi('Comptes courants', sumG(groups.courant, 'fin'))}
+      ${kpi('Épargne', sumG(groups.epargne, 'fin'))}
+      ${kpi('Solde de la période', net, `<span class="pill ${net < 0 ? 'bad' : 'good'}">${net < 0 ? 'Dépenses > revenus' : 'Revenus > dépenses'}</span>`)}
+    </div>
+    <div class="card dash-per">
+      <div class="chips">${Object.entries(HOME_PERIODS).map(([k, v]) => `<button class="chip ${P.k === k ? 'on' : ''}" data-per="${k}">${v}</button>`).join('')}</div>
+      <div class="per-custom" ${P.k === 'custom' ? '' : 'hidden'}><label>Du<input type="date" id="per-from" value="${from}"></label><label>Au<input type="date" id="per-to" value="${to}"></label></div>
+      <div class="per-lab">Période : <b>du ${frDate(from)} au ${frDate(to)}</b></div>
+    </div>
+    <div class="card"><div class="dc-head"><h3>Revenus et dépenses — 12 derniers mois</h3><span class="legend"><i class="inc"></i>Revenus <i class="exp"></i>Dépenses</span></div>${chart}
+      <p class="muted small">Clique sur un mois pour afficher le détail de ses catégories.</p></div>
+    <div class="dash-cols">
+      ${block('Revenus', ag.inc, ag.totInc, 'inc')}
+      ${block('Dépenses', ag.exp, ag.totExp, 'exp')}
+    </div>
+    <p class="muted small">Hors virements entre comptes et hors comptes de tiers. Une catégorie dont le total est positif sur la période est comptée en revenus.</p>
   </div>`;
+  const setPer = p => { D.settings.homePer = p; persist(); viewHome(m); };
   m.onclick = e => {
     const b = e.target.closest('[data-act]');
-    if (!b) return;
-    if (b.dataset.act === 'new-acc') accountDialog(null);
-    if (b.dataset.act === 'org') organizeDialog();
-    if (b.dataset.act === 'backup') exportBackup();
+    if (b && b.dataset.act === 'backup') { exportBackup(); return; }
+    const pc = e.target.closest('[data-per]');
+    if (pc) { const k = pc.dataset.per; setPer(k === 'custom' ? { k, from, to } : { k }); return; }
+    const mo = e.target.closest('g.mo');
+    if (mo) { const ym = mo.dataset.ym; setPer({ k: 'custom', from: ym + '-01', to: monthEnd(ym) }); return; }
+    const row = e.target.closest('.dc-row.has-subs');
+    if (row && !e.target.closest('.dc-go')) { const sub = row.nextElementSibling; sub.hidden = !sub.hidden; row.classList.toggle('open', !sub.hidden); }
   };
-  const sc = $('#show-closed');
-  if (sc) sc.onchange = () => { UI.showClosed = sc.checked; render(); };
+  const pf = $('#per-from'), pt = $('#per-to');
+  if (pf) [pf, pt].forEach(i => i.onchange = () => { if (pf.value && pt.value) setPer({ k: 'custom', from: pf.value, to: pt.value }); });
 }
 
 /* ================= Comptes ================= */
@@ -627,7 +711,7 @@ function viewPayeeDetail(m, name) {
 /* ---- Navigation entre pages ---- */
 function backBtn() { return UI.canBack ? '<button class="back-btn" data-a="back">← Vue précédente</button>' : ''; }
 function backClick(e) { if (!e.target.closest('[data-a=back]')) return false; history.back(); return true; }
-function openTxnInRegister(t) { UI.pendingEdit = t.id; UI.period = 'all'; UI.search = ''; UI.unrec = false; go('#/compte/' + t.accountId); }
+function openTxnInRegister(t) { UI.regBack = true; UI.pendingEdit = t.id; UI.period = 'all'; UI.search = ''; UI.unrec = false; go('#/compte/' + t.accountId); }
 
 /* ---- Menu du clic droit dans le registre ---- */
 function closeCtxMenu() { $$('.ctx-menu').forEach(x => x.remove()); }
@@ -746,7 +830,7 @@ function periodStart(p) {
 function viewRegister(m, a) {
   m.innerHTML = `<div class="register">
     <div class="reg-head">
-      <div class="reg-title"><h2>${esc(a.name)} <button class="icon" data-act="edit-acc" title="Modifier le compte">⚙</button></h2><div class="reg-bal" id="reg-bal"></div></div>
+      <div class="reg-title">${UI.regBack && UI.canBack ? '<button class="back-btn" data-a="back">← Vue précédente</button>' : ''}<h2>${esc(a.name)} <button class="icon" data-act="edit-acc" title="Modifier le compte">⚙</button></h2><div class="reg-bal" id="reg-bal"></div></div>
       <div class="reg-tools">
         <input type="search" id="reg-search" placeholder="Rechercher (toutes dates)" value="${esc(UI.search)}">
         <select id="reg-period">
@@ -760,7 +844,7 @@ function viewRegister(m, a) {
     <div class="rec-bar" id="rec-bar" hidden></div>
     <div class="notice" id="due-bar" hidden></div>
     <div class="reg-wrap" id="reg-wrap">
-      <table class="reg"><thead><tr><th class="c-num">N°</th><th class="c-date">Date</th><th class="c-payee">Bénéficiaire</th><th class="c-st" title="Pointage / rapprochement">P</th><th class="c-cat">Catégorie</th><th class="c-memo">Note</th><th class="c-deb">Débit</th><th class="c-cre">Crédit</th><th class="c-bal">Solde</th><th class="c-amt"></th></tr></thead>
+      <table class="reg"><thead><tr><th class="c-num">N°</th><th class="c-date">Date</th><th class="c-payee">Bénéficiaire</th><th class="c-cat">Catégorie</th><th class="c-st" title="Pointage / rapprochement">P</th><th class="c-deb">Débit</th><th class="c-cre">Crédit</th><th class="c-bal">Solde</th><th class="c-memo">Note</th><th class="c-amt"></th></tr></thead>
       <tbody id="reg-body"></tbody></table>
       <div class="reg-empty muted" id="reg-empty" hidden></div>
     </div>
@@ -784,7 +868,10 @@ function viewRegister(m, a) {
     if (t.transfer && t.transfer.split) return;
     REG.selected = t.id; tr.classList.add('sel'); REG.form.load(t); openEntryMobile();
   };
+  UI.regBack = false;
   $('[data-act=edit-acc]').onclick = () => accountDialog(a);
+  const bb = $('.reg-title [data-a=back]');
+  if (bb) bb.onclick = () => history.back();
   $('#fab').onclick = () => { REG.form.load(null); openEntryMobile(); };
   REG.form = mountEntryForm($('#entry'), {
     mode: 'txn', accountId: a.id,
@@ -817,14 +904,14 @@ function viewRegister(m, a) {
   UI.pendingFocus = null; UI.focusTxn = null;
   if (focusId && !UI.pendingEdit) {
     const tr = $(`#reg-body tr[data-id="${focusId}"]`);
-    if (tr) { REG.selected = focusId; tr.classList.add('sel'); tr.scrollIntoView({ block: 'center' }); }
+    if (tr) { REG.selected = focusId; tr.classList.add('sel', 'flash'); tr.scrollIntoView({ block: 'center' }); }
   }
   if (UI.pendingEdit) {
     const t = txn(UI.pendingEdit); UI.pendingEdit = null;
     if (t && t.accountId === a.id) {
       REG.selected = t.id; REG.form.load(t); openEntryMobile();
       const tr = $(`#reg-body tr[data-id="${t.id}"]`);
-      if (tr) { tr.classList.add('sel'); tr.scrollIntoView({ block: 'center' }); }
+      if (tr) { tr.classList.add('sel', 'flash'); tr.scrollIntoView({ block: 'center' }); }
     }
   }
 }
@@ -877,12 +964,12 @@ function refreshRegister(toBottom) {
       <td class="c-num" title="${esc(t.num)}">${esc(t.num)}</td>
       <td class="c-date">${frDate(t.date)}</td>
       <td class="c-payee" title="${esc(t.payee)}">${payeeHTML(t)}${t.memo ? `<div class="memo">${esc(t.memo)}</div>` : ''}</td>
-      <td class="c-st"><button type="button" class="st st-${t.status || 'n'}" data-act="status" title="Pointer / dépointer">${stTxt}</button></td>
       <td class="c-cat" title="${esc(txnCatLabel(t))}">${esc(txnCatLabel(t))}</td>
-      <td class="c-memo" title="${esc(t.memo)}">${esc(t.memo)}</td>
+      <td class="c-st"><button type="button" class="st st-${t.status || 'n'}" data-act="status" title="Pointer / dépointer">${stTxt}</button></td>
       <td class="c-deb">${t.amount < 0 ? amt(-t.amount) : ''}</td>
       <td class="c-cre">${t.amount > 0 ? amt(t.amount) : ''}</td>
       <td class="c-bal ${bal < 0 ? 'neg' : ''}">${amt(bal)}</td>
+      <td class="c-memo" title="${esc(t.memo)}">${esc(t.memo)}</td>
       <td class="c-amt ${t.amount < 0 ? 'neg' : 'pos'}">${t.amount > 0 ? '+' : ''}${amt(t.amount)}</td>
     </tr>`;
   }).join('');
@@ -1508,7 +1595,7 @@ function viewTools(m) {
       <button class="danger" data-a="undo-import">Annuler le dernier import</button></div>
     <div class="card"><h3>Sauvegarde</h3>
       <p class="small">Tes données sont enregistrées uniquement sur cet appareil. Télécharge régulièrement une sauvegarde et range-la en lieu sûr (clé USB, OneDrive…).</p>
-      <p class="small muted">Dernière sauvegarde : ${lb ? new Date(lb).toLocaleString('fr-FR') : 'jamais'}</p>
+      <p class="small muted">Dernière sauvegarde : ${lb ? new Date(lb).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : 'jamais'}</p>
       <div class="row-btns"><button class="primary" data-a="backup">Télécharger une sauvegarde</button>
       <label class="btn">Restaurer une sauvegarde…<input type="file" id="restore-file" accept=".json,application/json" hidden></label></div></div>
     <div class="card"><h3>Exporter un compte (Excel / CSV)</h3>
@@ -1554,7 +1641,8 @@ function viewTools(m) {
 function exportBackup() {
   D.settings.lastBackup = new Date().toISOString();
   persist();
-  download(`cap-comptes-sauvegarde-${todayISO()}.json`, JSON.stringify(D), 'application/json');
+  const n = new Date(), hm = `${String(n.getHours()).padStart(2, '0')}h${String(n.getMinutes()).padStart(2, '0')}`;
+  download(`cap-comptes-sauvegarde-${todayISO()}_${hm}.json`, JSON.stringify(D), 'application/json');
   toast('Sauvegarde téléchargée.');
   render();
 }
