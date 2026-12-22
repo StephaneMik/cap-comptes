@@ -73,7 +73,7 @@ function openDialog(html, cls = '') {
 }
 
 /* ================= Constantes ================= */
-const APP_VERSION = '20';
+const APP_VERSION = '21';
 const ACC_TYPES = { courant: 'Compte courant', epargne: 'Épargne', carte: 'Carte de crédit', especes: 'Espèces', autre: 'Autre' };
 const FREQS = { week: 'Hebdomadaire', '2week': 'Toutes les 2 semaines', month: 'Mensuelle', '2month': 'Tous les 2 mois', quarter: 'Trimestrielle', semester: 'Semestrielle', year: 'Annuelle' };
 const FREQ_MONTHS = { month: 1, '2month': 2, quarter: 3, semester: 6, year: 12 };
@@ -1340,7 +1340,8 @@ function mountEntryForm(container, o) {
     if (last.transfer && last.transfer.accountId === curAcc()) return;
     load(null, last);
     f.date.value = date; f.num.value = num; f.payee.value = payee; f.memo.value = '';
-    if (st.kind !== 'transfer' && !f.cat.disabled) f.cat.select(); else f.amount.select();
+    if (st.splits) $('.ef-split', f).focus();
+    else if (st.kind !== 'transfer' && !f.cat.disabled) f.cat.select(); else f.amount.select();
   });
 
   load(o.item || null, o.prefill || null);

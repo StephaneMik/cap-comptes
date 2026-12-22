@@ -596,3 +596,18 @@ table.reg tbody tr:nth-child(odd) { background: #fff; }
 table.reg tbody tr:nth-child(even) { background: #EFEBE2; }
 table.reg tbody tr:hover { background: #E2F0ED; }
 @media (max-width: 820px) { table.reg td { padding: 0; } }
+
+/* v21 : pointage bien visible, compte encadré, pavé gauche élargi */
+:root { --side: 420px; }
+@media (max-width: 820px) { :root { --side: 0px; } }
+table.reg .st { border: 1.5px solid #9DB4CC; background: #fff; }
+table.reg .st-c { background: #2F6DB5; border-color: #2F6DB5; color: #fff; }
+table.reg .st-R { background: #CFE0F3; border-color: #8FB1D8; color: #1F4E86; }
+table.reg tbody tr:has(.st-c) td { background: #E4EEFA; }
+table.reg tbody tr:has(.st-c) td.c-st { box-shadow: inset 3px 0 0 #2F6DB5; }
+table.reg tbody tr.sel td { background: transparent; }
+@media (min-width: 821px) {
+  #main { background: var(--bg); }
+  .register { margin: 12px 14px 14px; height: calc(100% - 26px); border: 1px solid #C9C2B4; border-radius: 12px; overflow: hidden; box-shadow: 0 2px 10px -6px rgba(23,48,47,.35); }
+  .entry { margin-bottom: 0; }
+}
