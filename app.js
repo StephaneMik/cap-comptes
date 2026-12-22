@@ -73,7 +73,7 @@ function openDialog(html, cls = '') {
 }
 
 /* ================= Constantes ================= */
-const APP_VERSION = '19';
+const APP_VERSION = '20';
 const ACC_TYPES = { courant: 'Compte courant', epargne: 'Épargne', carte: 'Carte de crédit', especes: 'Espèces', autre: 'Autre' };
 const FREQS = { week: 'Hebdomadaire', '2week': 'Toutes les 2 semaines', month: 'Mensuelle', '2month': 'Tous les 2 mois', quarter: 'Trimestrielle', semester: 'Semestrielle', year: 'Annuelle' };
 const FREQ_MONTHS = { month: 1, '2month': 2, quarter: 3, semester: 6, year: 12 };
@@ -1427,6 +1427,29 @@ function splitDialog(f, st, after) {
     const i = +e.target.closest('.split-row').dataset.i, fld = e.target.dataset.f;
     rows[i][fld] = fld === 'amount' ? parseAmount(e.target.value) : e.target.value;
     totals();
+  });
+  // Entrer dans un champ : la première lettre tapée remplace la proposition
+  // (flèches, Retour arrière, Début/Fin permettent au contraire de la corriger)
+  box.addEventListener('focusin', e => {
+    const el = e.target;
+    if (el.tagName !== 'INPUT') return;
+    el.dataset.fresh = '1'; el.select();
+  });
+  box.addEventListener('keydown', e => {
+    const el = e.target;
+    if (el.tagName !== 'INPUT' || el.dataset.fresh !== '1') return;
+    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) { el.value = ''; el.dataset.fresh = ''; }
+    else if (!['Tab', 'Shift', 'Enter', 'Escape'].includes(e.key)) el.dataset.fresh = '';
+  });
+  // Tab dans une catégorie : complète avec la première proposition
+  box.addEventListener('keydown', e => {
+    if (e.key !== 'Tab' || e.shiftKey || e.target.dataset.f !== 'cat') return;
+    const el = e.target, v = normName(el.value);
+    if (!v) return;
+    const list = $$('#dl-cats option').map(o => o.value);
+    const pick = list.find(o => normName(o) === v) || list.find(o => normName(o).startsWith(v))
+      || list.find(o => normName(o).split(/\s*:\s*/).some(seg => seg.startsWith(v))) || list.find(o => normName(o).includes(v));
+    if (pick && pick !== el.value) { el.value = pick; el.dispatchEvent(new Event('input', { bubbles: true })); }
   });
   box.addEventListener('focusin', e => {
     // Ligne vide : propose automatiquement le reste à ventiler
