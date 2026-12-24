@@ -73,7 +73,7 @@ function openDialog(html, cls = '') {
 }
 
 /* ================= Constantes ================= */
-const APP_VERSION = '21';
+const APP_VERSION = '22';
 const ACC_TYPES = { courant: 'Compte courant', epargne: 'Épargne', carte: 'Carte de crédit', especes: 'Espèces', autre: 'Autre' };
 const FREQS = { week: 'Hebdomadaire', '2week': 'Toutes les 2 semaines', month: 'Mensuelle', '2month': 'Tous les 2 mois', quarter: 'Trimestrielle', semester: 'Semestrielle', year: 'Annuelle' };
 const FREQ_MONTHS = { month: 1, '2month': 2, quarter: 3, semester: 6, year: 12 };
@@ -133,6 +133,7 @@ function persist(fromRemote) {
   const snapshot = clone(D);
   saving = saving.then(() => IDB.set('data', snapshot)).catch(e => alert("Erreur d'enregistrement : " + e.message));
   if (!fromRemote && typeof Sync !== 'undefined') Sync.changed();
+  if (typeof AutoSave !== 'undefined') AutoSave.changed();
   return saving;
 }
 
@@ -428,7 +429,7 @@ function viewHome(m) {
   const [from, to] = homeRange(P);
   const ag = aggregateCats(from, to);
   const net = ag.totInc + ag.totExp;
-  const lb = D.settings.lastBackup;
+  const lb = lastBackupAt();
   const backupOld = D.transactions.length && (!lb || (Date.now() - new Date(lb)) > 14 * 864e5);
   const kpi = (label, val, sub, cls = '') => `<div class="kpi ${cls}"><div class="l">${label}</div><div class="v ${val < 0 ? 'neg' : ''}">${money(val)}</div><div class="d">${sub || '&nbsp;'}</div></div>`;
   const catName = id => (id ? (cat(id) || { name: '?' }).name : '(Non catégorisé)');
@@ -1767,7 +1768,7 @@ function viewHelp(m) {
         <tr><td data-l="Endroit"><b>Ton PC</b> (dans le navigateur, rattaché à l’adresse de l’application)</td><td data-l="Contenu">Tous tes comptes et opérations</td><td data-l="Lisible par">Toute personne qui utilise ta session Windows</td></tr>
         <tr><td data-l="Endroit"><b>Ton téléphone</b> (idem)</td><td data-l="Contenu">Une copie identique, tenue à jour par la synchronisation</td><td data-l="Lisible par">Toute personne qui a ton téléphone déverrouillé</td></tr>
         <tr><td data-l="Endroit"><b>Dropbox</b> (dossier « Applications »)</td><td data-l="Contenu">Un seul fichier <code>cap-comptes.ccx</code>, chiffré</td><td data-l="Lisible par">Personne sans ton mot de passe de synchronisation, ni Dropbox, ni GitHub, ni Claude</td></tr>
-        <tr><td data-l="Endroit"><b>Tes sauvegardes</b> (fichiers <code>cap-comptes-sauvegarde-….json</code>)</td><td data-l="Contenu">Une copie complète à une date donnée</td><td data-l="Lisible par">Quiconque a le fichier (il n’est <b>pas</b> chiffré) : range-le en lieu sûr</td></tr>
+        <tr><td data-l="Endroit"><b>Tes sauvegardes</b> (fichiers <code>cap-comptes-sauvegarde-….json</code>, et <code>cap-comptes-auto-….json</code> dans le dossier de sauvegarde automatique du PC)</td><td data-l="Contenu">Une copie complète à une date donnée</td><td data-l="Lisible par">Quiconque a le fichier (il n’est <b>pas</b> chiffré) : range-le en lieu sûr</td></tr>
         <tr><td data-l="Endroit"><b>GitHub</b></td><td data-l="Contenu">Uniquement le programme (le même pour tout le monde)</td><td data-l="Lisible par">Tout le monde, mais il ne contient <b>rien</b> de personnel</td></tr>
       </tbody></table></div>
 
@@ -1805,6 +1806,7 @@ function viewTools(m) {
   const lb = D.settings.lastBackup;
   m.innerHTML = `<div class="page">
     ${Sync.cardHTML()}
+    ${AutoSave.cardHTML()}
     <div class="card"><h3>Importer depuis Microsoft Money (QIF)</h3>
       <p class="small">Dans Money 2005 : <b>Fichier → Exporter</b>, choisis le format <b>QIF</b>, puis exporte chaque compte. Sélectionne ensuite ici un ou plusieurs fichiers.</p>
       <p class="small muted">Les virements entre comptes sont reliés automatiquement. Une opération déjà présente n’est pas importée deux fois.</p>
@@ -1839,6 +1841,7 @@ function viewTools(m) {
   $('#restore-file').onchange = e => restoreBackup(e.target.files[0]);
   m.onclick = e => {
     if (Sync.onCardClick(e)) return;
+    if (AutoSave.onCardClick(e)) return;
     const b = e.target.closest('[data-a]');
     if (!b) return;
     if (b.dataset.a === 'backup') exportBackup();
@@ -1857,6 +1860,12 @@ function viewTools(m) {
       D = emptyData(); persist(); go('#/');
     }
   };
+}
+
+/** Date de la dernière sauvegarde : téléchargée, ou automatique dans le dossier du PC. */
+function lastBackupAt() {
+  const a = D.settings.lastBackup, b = typeof AutoSave !== 'undefined' ? AutoSave.last : null;
+  return !a ? b : !b ? a : (a > b ? a : b);
 }
 
 function exportBackup() {
@@ -2070,6 +2079,7 @@ function importSection(sec, target, order, stats, frf, moneyName) {
 async function start() {
   await loadData();
   const syncFresh = await Sync.init();
+  AutoSave.init();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   $('#app-version').textContent = APP_VERSION;
   $('#menu-btn').onclick = () => document.body.classList.toggle('nav-open');

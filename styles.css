@@ -611,3 +611,7 @@ table.reg tbody tr.sel td { background: transparent; }
   .register { margin: 12px 14px 14px; height: calc(100% - 26px); border: 1px solid #C9C2B4; border-radius: 12px; overflow: hidden; box-shadow: 0 2px 10px -6px rgba(23,48,47,.35); }
   .entry { margin-bottom: 0; }
 }
+
+/* v22 : sauvegarde automatique */
+.as-pill { margin-left: 8px; background: #FDECEC; border-color: #E7A9AD; color: #9B1C24; }
+.sync-pill[hidden] + .as-pill { margin-left: auto; }
