@@ -73,7 +73,7 @@ function openDialog(html, cls = '') {
 }
 
 /* ================= Constantes ================= */
-const APP_VERSION = '22';
+const APP_VERSION = '23';
 const ACC_TYPES = { courant: 'Compte courant', epargne: 'Épargne', carte: 'Carte de crédit', especes: 'Espèces', autre: 'Autre' };
 const FREQS = { week: 'Hebdomadaire', '2week': 'Toutes les 2 semaines', month: 'Mensuelle', '2month': 'Tous les 2 mois', quarter: 'Trimestrielle', semester: 'Semestrielle', year: 'Annuelle' };
 const FREQ_MONTHS = { month: 1, '2month': 2, quarter: 3, semester: 6, year: 12 };
@@ -289,6 +289,60 @@ function deleteTxn(t) {
   if (t.transfer && t.transfer.split) detachSplitCounterpart(t);
   else if (t.transfer) ids.push(t.transfer.linkId);
   removeTxns(ids);
+}
+/** Comptes vers lesquels une opération ne peut pas être déplacée (le sien, et l'autre côté de ses virements). */
+function moveForbidden(t) {
+  const no = new Set([t.accountId]);
+  if (t.transfer && t.transfer.split) { const p = txn(t.transfer.linkId); if (p) no.add(p.accountId); }
+  else if (t.transfer) no.add(t.transfer.accountId);
+  for (const sp of t.splits || []) if (sp.xfer) no.add(sp.xfer);
+  return no;
+}
+/** Déplace une opération (et met à jour les virements qui la relient) vers un autre compte. */
+function moveTxn(t, to) {
+  if (moveForbidden(t).has(to)) return false;
+  const from = t.accountId;
+  if (t.transfer && t.transfer.split) {
+    const p = txn(t.transfer.linkId);
+    const sp = p && (p.splits || []).find(x => x.linkId === t.id);
+    if (sp) sp.xfer = to;
+  } else if (t.transfer) {
+    const cp = txn(t.transfer.linkId);
+    if (cp && cp.transfer) cp.transfer.accountId = to;
+  }
+  for (const sp of t.splits || []) {
+    const cp = sp.linkId && txn(sp.linkId);
+    if (cp && cp.transfer) cp.transfer.accountId = to;
+  }
+  t.accountId = to;
+  t.status = '';                     // à pointer à nouveau dans le bon compte
+  t.seq = ++D.seq;
+  return from !== to;
+}
+function moveTxnDialog(t, after) {
+  const no = moveForbidden(t), g = accountGroups();
+  const opts = [['Comptes courants', g.courant], ['Épargne', g.epargne], ['Comptes de tiers', g.tiers]]
+    .map(([lbl, l]) => l.filter(a => !no.has(a.id)).map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join(''))
+    .map((h, i) => h ? `<optgroup label="${['Comptes courants', 'Épargne', 'Comptes de tiers'][i]}">${h}</optgroup>` : '').join('');
+  if (!opts) { alert('Aucun autre compte disponible.'); return; }
+  const d = openDialog(`<div class="dlg-form"><h3>Déplacer vers un autre compte</h3>
+    <p>${frDate(t.date)} · <b>${esc(t.payee || txnCatLabel(t))}</b> · ${money(t.amount)}<br><span class="muted small">Actuellement dans « ${esc(acc(t.accountId).name)} »</span></p>
+    <label>Nouveau compte<select id="mv-to">${opts}</select></label>
+    ${t.status === 'R' ? '<p class="notice warn small">Cette opération est rapprochée : elle sera « non pointée » dans le nouveau compte, et le solde rapproché de l’ancien compte va changer.</p>' : ''}
+    ${t.transfer ? '<p class="muted small">C’est un virement : sa contrepartie dans l’autre compte est mise à jour automatiquement.</p>' : ''}
+    <div class="dlg-actions"><button type="button" data-close>Annuler</button><span class="spacer"></span>
+      <button type="button" data-mv="stay">Déplacer</button><button type="button" class="primary" data-mv="go">Déplacer et ouvrir ce compte</button></div></div>`);
+  d.addEventListener('click', e => {
+    const b = e.target.closest('[data-mv]');
+    if (!b) return;
+    const to = $('#mv-to', d).value;
+    if (!moveTxn(t, to)) return;
+    persist(); d.close();
+    toast(`Opération déplacée vers « ${acc(to).name} ».`);
+    if (after) after();
+    if (b.dataset.mv === 'go') { UI.pendingFocus = t.id; UI.period = 'all'; go('#/compte/' + to); }
+    else render();
+  });
 }
 const stripLinks = splits => (splits || []).map(x => { const y = { ...x }; delete y.linkId; return y; });
 
@@ -739,7 +793,7 @@ function regContextMenu(e, t) {
   }
   const other = t.transfer ? acc(t.transfer.accountId) : null;
   if (other) items.push({ label: `Ouvrir le compte « ${other.name} »`, hash: '#/compte/' + other.id, focus: t.transfer.linkId });
-  if (!items.length) return;
+  items.push({ label: 'Déplacer vers un autre compte…', run: () => moveTxnDialog(t, () => { if (REG.form) REG.form.load(null); }) });
   e.preventDefault();
   closeCtxMenu();
   const menu = document.createElement('div');
@@ -754,6 +808,7 @@ function regContextMenu(e, t) {
     if (!b) return;
     const it = items[b.dataset.i];
     closeCtxMenu();
+    if (it.run) { it.run(); return; }
     UI.focusTxn = t.id;               // pour retrouver la ligne au retour
     if (it.focus) { UI.pendingFocus = it.focus; UI.period = 'all'; }
     go(it.hash);
@@ -1090,6 +1145,7 @@ function mountEntryForm(container, o) {
       <div class="ef-tabs"><button type="button" data-kind="debit">Débit</button><button type="button" data-kind="credit">Crédit</button><button type="button" data-kind="transfer">Virement</button></div>
       <span class="ef-title"></span>
       <span class="spacer"></span>
+      <button type="button" class="ef-move">Déplacer…</button>
       <button type="button" class="ef-del danger">Supprimer…</button>
       <button type="button" class="icon ef-close" title="Fermer">✕</button>
     </div>
@@ -1165,6 +1221,7 @@ function mountEntryForm(container, o) {
       ? (isSched ? 'Modifier l’échéance' : 'Modifier l’opération' + (item.status === 'R' ? ' (rapprochée)' : ''))
       : (isSched ? 'Nouvelle échéance' : 'Nouvelle opération');
     $('.ef-del', f).hidden = !item;
+    $('.ef-move', f).hidden = !item || isSched;
     f.classList.toggle('editing', !!item);
   }
 
@@ -1246,6 +1303,11 @@ function mountEntryForm(container, o) {
       const base = collect();
       if (!base) return;
       scheduleDialog(null, Object.assign(base, { nextDate: addMonthsISO(base.date, 1), freq: 'month' }));
+      return;
+    }
+    if (b.classList.contains('ef-move') && st.item && !isSched) {
+      const item = st.item;
+      moveTxnDialog(item, () => { if (o.onSaved) o.onSaved(null); load(null); });
       return;
     }
     if (b.classList.contains('ef-del') && st.item) {
