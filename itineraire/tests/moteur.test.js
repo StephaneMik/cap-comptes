@@ -61,3 +61,10 @@ test('bornes OSM : opérateur, puissance, regroupement', () => {
   assert.deepEqual(b.map(x => [x.op, x.kw, x.nb, x.suppose]), [['electra', 300, 6, false], ['atlante', 150, 0, true]]);
   assert.equal(M.kilowatts('22 kW;150 kW'), 150); assert.equal(M.kilowatts('50000'), 50);
 });
+test('autoroute reconnue sans classe (réponse réelle du serveur OSRM public)', () => {
+  assert.equal(M.typeRoute([], 'A 6', 102), 'autoroute');
+  assert.equal(M.typeRoute([], 'A 6b', 60), 'nationale');
+  assert.equal(M.typeRoute([], 'N 7', 64), 'nationale');
+  assert.equal(M.typeRoute([], 'D 906', 64), 'departementale');
+  assert.equal(M.typeRoute([], 'D 906', 38), 'ville');
+});

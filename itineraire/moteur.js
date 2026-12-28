@@ -34,8 +34,11 @@ function consommation(type, vitesse, c) {
 
 /* vitesse : vitesse libre estimée par le service d'itinéraire, en km/h */
 function typeRoute(classes, ref, vitesse) {
-  if (classes.includes('motorway')) return 'autoroute';
+  // Les serveurs publics n'envoient pas toujours les classes : la référence « A 6 » ou une vitesse
+  // libre de 95 km/h et plus suffisent. Les portions limitées à 90 comptent comme voie rapide.
+  if (classes.includes('motorway') || vitesse >= 95) return 'autoroute';
   if (vitesse < 45) return 'ville';
+  if (/(^|;)\s*A\s?\d/.test(ref || '')) return vitesse >= 75 ? 'autoroute' : 'nationale';
   if (/(^|;)\s*N\s?\d/.test(ref || '') || vitesse >= 80) return 'nationale';
   return 'departementale';
 }
