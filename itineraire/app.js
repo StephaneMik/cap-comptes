@@ -186,8 +186,8 @@ async function ouvrir(i) {
     const [o, s, e, n] = [mn(x) - m, mn(y) - m, mx(x) + m, mx(y) + m];
     const brut = await S.bornesFrance();
     let tout = M.lireStations(brut.filter(l => l[2] > o && l[2] < e && l[3] > s && l[3] < n), reseaux(), R.kwMin);
-    // Aucune station française à 45 km (cela n'arrive nulle part en France) : le trajet passe à l'étranger, on complète avec OpenStreetMap.
-    const dehors = M.echantillon(r.tr, 60).some(q => !brut.some(l => Math.abs(l[3] - q.p[1]) < 0.45 && M.distance([l[2], l[3]], q.p) < 45000));
+    // Moins de 4 stations françaises à 45 km : le trajet passe à l'étranger, on complète avec OpenStreetMap.
+    const dehors = M.echantillon(r.tr, 60).some(q => brut.filter(l => Math.abs(l[3] - q.p[1]) < 0.45 && M.distance([l[2], l[3]], q.p) < 45000).length < 4);
     if (dehors) {
       etat('Recherche des bornes hors de France…');
       try { const osm = await S.bornesOSM([o, s, e, n], reseaux()); tout = [...tout, ...osm.filter(b => !tout.some(f => f.op === b.op && M.distance(f.p, b.p) < 500))]; }
