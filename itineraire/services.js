@@ -14,9 +14,13 @@ async function json(url, opt = {}, delai = 20000) {
     return await r.json();
   } finally { clearTimeout(t); }
 }
+/* Essaie chaque serveur, puis refait un tour après une pause : ces services gratuits sont parfois saturés. */
 async function premier(bases, fn) {
   let err;
-  for (const b of bases) { try { return await fn(b); } catch (e) { err = e; } }
+  for (let tour = 0; tour < 2; tour++) {
+    if (tour) await pause(3000);
+    for (const b of bases) { try { return await fn(b); } catch (e) { err = e; } }
+  }
   throw err;
 }
 
@@ -32,9 +36,15 @@ async function chercher(q) {
   const b = ((monde.value && monde.value.features) || []).filter(f => frKo || f.properties.countrycode !== 'FR').map(f => {
     const x = f.properties;
     return { nom: [x.name || [x.housenumber, x.street].filter(Boolean).join(' '), x.city !== x.name && x.city].filter(Boolean).join(', '),
-      detail: [x.state, x.country].filter(Boolean).join(', '), p: f.geometry.coordinates };
+      detail: [x.state, x.country].filter(Boolean).join(', '), p: f.geometry.coordinates, ville: x.type === 'city' };
   });
-  return [...a, ...b].slice(0, 8);
+  // Une ville étrangère (Turin, Bruxelles) passe avant les rues françaises approchantes,
+  // sauf si le texte saisi est le début d'une commune française ou contient un numéro.
+  const nu = t => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''), debut = nu(q.split(',')[0]).trim();
+  const commune = ((fr.value && fr.value.features) || []).some(f => f.properties.type === 'municipality' && nu(f.properties.name).startsWith(debut));
+  const res = commune || /\d/.test(q) ? [...a, ...b] : [...b.filter(x => x.ville), ...a, ...b.filter(x => !x.ville)];
+  const vus = new Set();
+  return res.filter(x => { const k = x.nom + '|' + x.detail; return !vus.has(k) && vus.add(k); }).slice(0, 8);
 }
 
 function itineraires(points) {
