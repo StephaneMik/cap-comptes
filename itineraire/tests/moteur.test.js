@@ -68,3 +68,33 @@ test('autoroute reconnue sans classe (réponse réelle du serveur OSRM public)',
   assert.equal(M.typeRoute([], 'D 906', 64), 'departementale');
   assert.equal(M.typeRoute([], 'D 906', 38), 'ville');
 });
+test('% minimal propre à un arrêt : on recharge davantage à l’arrêt précédent', () => {
+  const pr = M.profil(ligne(500), null, C), b = [{ km: 200, kw: 300 }, { km: 380, kw: 300 }];
+  const s = M.simuler(pr, [b[0], { ...b[1], min: 25 }], C);
+  entre(s.arrets[1].arrivee, 24.9, 25.1); assert.ok(s.ok);
+});
+test('réseau d’appoint : écarté à durée égale, retenu s’il est seul possible', () => {
+  const pr = M.profil(ligne(400), null, C), pref = { id: 'p', km: 250, kw: 150 }, app = { id: 'a', km: 251, kw: 300, malus: 15 };
+  assert.equal(M.planAuto(pr, [pref, app], C)[0].id, 'p');
+  assert.equal(M.planAuto(pr, [app], C)[0].id, 'a');
+});
+test('état en direct : dernière donnée retenue, station en panne reconnue', () => {
+  const csv = 'id_pdc_itinerance,etat_pdc,occupation_pdc,horodatage,x\n' +
+    'FR*ELC*E1,en_service,occupe,2026-12-28 10:00:00.123456+00:00,\nFRELCE1,en_service,libre,2026-12-28T11:00:00Z,\n' +
+    'FRELCE2,hors_service,inconnu,2026-12-28 09:00:00+00:00,\nFRAUTRE,en_service,libre,2026-12-28 09:00:00+00:00,\n';
+  const b = { pdc: ['FRELCE1', 'FRELCE2', 'FRELCE3'] }, d = M.lireDirect(csv, new Set(b.pdc));
+  assert.equal(d.size, 2);
+  assert.deepEqual(M.etatStation(b, d), { total: 3, hs: 1, libres: 1, occupes: 0, maj: Date.parse('2026-12-28T11:00:00Z'), inconnus: 1, enPanne: false });
+  assert.equal(M.etatStation({ pdc: ['FRELCE2'] }, d).enPanne, true);
+  assert.equal(M.etatStation({ pdc: ['ZZ'] }, d), null);
+});
+test('la liste livrée est lisible et couvre les réseaux préférés', () => {
+  const l = M.lireStations(require('../bornes-france.json'), ['electra', 'atlante']);
+  assert.ok(l.length > 400); assert.ok(l.every(b => b.kw >= 50 && b.pdc.length && b.nom));
+});
+test('puissance souhaitée : seuls les points assez puissants sont comptés', () => {
+  const l = [['electra', 'X', 2, 45, [[400, 'A B'], [150, 'C D E']]]];
+  assert.deepEqual(M.lireStations(l, ['electra'], 300).map(b => [b.kw, b.nb, b.pdc]), [[400, 2, ['A', 'B']]]);
+  assert.equal(M.lireStations(l, ['electra'], 100)[0].nb, 5);
+  assert.equal(M.lireStations(l, ['electra'], 500).length, 0);
+});

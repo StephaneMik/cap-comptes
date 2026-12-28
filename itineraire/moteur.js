@@ -149,7 +149,8 @@ function besoin(pr, c, a, b) {
 }
 
 /* Déroulé du trajet avec les bornes choisies. c : socDepart, socMin, socArrivee, socMax ;
-   borne.cible (facultatif) : % voulu en repartant. */
+   borne.cible (facultatif) : % voulu en repartant ; borne.min (facultatif) : % voulu en y arrivant. */
+const seuil = (s, c) => (s ? (s.min != null ? s.min : c.socMin) : c.socArrivee);
 function simuler(pr, choisies, c) {
   const st = [...choisies].sort((x, y) => x.km - y.km);
   const H = x => interp(pr.km, pr.heures, x) * 60;
@@ -161,14 +162,15 @@ function simuler(pr, choisies, c) {
     soc -= besoin(pr, c, prev, s);
     if (!s) break;
     const suivant = st[i + 1] || null;
-    const requis = besoin(pr, c, s, suivant) + (suivant ? c.socMin : c.socArrivee);
+    const requis = besoin(pr, c, s, suivant) + seuil(suivant, c);
     const arrivee = soc;
     const cible = Math.max(arrivee, 0, s.cible != null ? s.cible : Math.min(c.socMax, requis));
     const tps = tempsCharge(Math.max(0, arrivee), cible, s.kw, c);
     const e = (cible - Math.max(0, arrivee)) / 100 * VEHICULES[c.vehicule].batterie;
-    if (arrivee < c.socMin - 0.05) ok = false;
+    const bas = arrivee < seuil(s, c) - 0.05;
+    if (bas) ok = false;
     minutes += (s.detourMin || 0) / 2;
-    arrets.push({ borne: s, arrivee, depart: cible, minutes: tps, kwh: e, a: minutes });
+    arrets.push({ borne: s, arrivee, bas, depart: cible, minutes: tps, kwh: e, a: minutes });
     minutes += tps + ARRET_FIXE + (s.detourMin || 0) / 2;
     charge += tps; detour += s.detourMin || 0; kmDetour += Math.max(0, s.detourKm || 0); kwh += e;
     soc = cible; prev = s;
@@ -177,7 +179,8 @@ function simuler(pr, choisies, c) {
   return { arrets, socFinal: soc, minutes, charge, detour, kmDetour, kwh, ok };
 }
 
-/* Meilleure suite d'arrêts (durée totale minimale), ou null si aucune ne convient. */
+/* Meilleure suite d'arrêts (durée totale minimale), ou null si aucune ne convient.
+   borne.malus (facultatif) : minutes fictives, pour ne retenir un réseau d'appoint que s'il fait gagner davantage. */
 function planAuto(pr, bornes, c) {
   const st = [...bornes].sort((x, y) => x.km - y.km), n = st.length;
   if (c.socDepart - besoin(pr, c, null, null) >= c.socArrivee) return [];
@@ -185,7 +188,7 @@ function planAuto(pr, bornes, c) {
   let fin = null;
   st.forEach((s, j) => {
     const a = c.socDepart - besoin(pr, c, null, s);
-    if (a >= c.socMin) lab[j] = { cout: s.detourMin || 0, soc: a, prec: -1 };
+    if (a >= c.socMin) lab[j] = { cout: (s.detourMin || 0) + (s.malus || 0), soc: a, prec: -1 };
   });
   for (let i = 0; i < n; i++) {
     if (!lab[i]) continue;
@@ -194,7 +197,7 @@ function planAuto(pr, bornes, c) {
       const s = st[j] || null, requis = besoin(pr, c, st[i], s) + (s ? c.socMin : c.socArrivee);
       if (requis > c.socMax) continue;
       const dep = Math.max(lab[i].soc, requis);
-      const cout = fixe + tempsCharge(lab[i].soc, dep, st[i].kw, c) + (s ? s.detourMin || 0 : 0);
+      const cout = fixe + tempsCharge(lab[i].soc, dep, st[i].kw, c) + (s ? (s.detourMin || 0) + (s.malus || 0) : 0);
       if (!s) { if (!fin || cout < fin.cout) fin = { cout, prec: i }; }
       else if (!lab[j] || cout < lab[j].cout) lab[j] = { cout, soc: dep - requis + c.socMin, prec: i };
     }
@@ -209,8 +212,9 @@ function planAuto(pr, bornes, c) {
 const OPERATEURS = [
   ['electra', 'Electra', /\belectra\b/i, 300], ['atlante', 'Atlante', /\batlante\b/i, 150],
   ['ionity', 'Ionity', /\bionity\b/i, 350], ['fastned', 'Fastned', /\bfastned\b/i, 300],
+  ['powerdot', 'Powerdot', /power\s?dot/i, 150], ['bump', 'Bump', /\bbump\b/i, 150],
   ['tesla', 'Tesla', /\btesla\b/i, 150], ['total', 'TotalEnergies', /total\s?energies/i, 150],
-  ['powerdot', 'Powerdot', /power\s?dot/i, 150], ['allego', 'Allego', /\ballego\b/i, 150],
+  ['allego', 'Allego', /\ballego\b/i, 150],
   ['engie', 'Engie Vianeo', /\b(engie|vianeo)\b/i, 150], ['izivia', 'Izivia', /\bizivia\b/i, 100],
   ['driveco', 'Driveco', /\bdriveco\b/i, 150], ['zunder', 'Zunder', /\bzunder\b/i, 150],
   ['lidl', 'Lidl', /\blidl\b/i, 100], ['leclerc', 'E.Leclerc', /leclerc/i, 100],
@@ -247,7 +251,46 @@ function lireBornes(elements, ids) {
   return res;
 }
 
+/* ---- Base nationale : liste des stations et état en direct ---- */
+/* lignes de bornes-france.json : [réseau, nom, lon, lat, [[kW, "point point…"], …]]
+   Seuls les points d'au moins kwMin comptent, pour la puissance comme pour les places libres. */
+function lireStations(lignes, ids, kwMin = 0) {
+  const res = [];
+  for (const [op, nom, lon, lat, groupes] of lignes) {
+    if (!ids.includes(op)) continue;
+    const g = groupes.filter(x => x[0] >= kwMin); if (!g.length) continue;
+    const opNom = OPERATEURS.find(o => o.id === op).nom, pdc = g.flatMap(x => x[1].split(' '));
+    res.push({ id: 'n' + groupes[0][1].split(' ')[0], op, opNom, nom: nom || opNom, p: [lon, lat], kw: g[0][0], suppose: false, nb: pdc.length, pdc });
+  }
+  return res;
+}
+/* CSV national « IRVE dynamique » -> Map(point -> { t, etat, occ }), pour les seuls points voulus */
+function lireDirect(csv, voulus) {
+  const res = new Map(), lignes = csv.split('\n'), tete = lignes[0].trim().split(',');
+  const [iId, iEtat, iOcc, iH] = ['id_pdc_itinerance', 'etat_pdc', 'occupation_pdc', 'horodatage'].map(c => tete.indexOf(c));
+  if (Math.min(iId, iEtat, iOcc, iH) < 0) throw new Error('format inattendu');
+  for (let i = 1; i < lignes.length; i++) {
+    const c = lignes[i].split(','); if (c.length < tete.length) continue;
+    const id = c[iId].replace(/[\s*"]/g, '').toUpperCase(); if (!voulus.has(id)) continue;
+    const t = Date.parse(c[iH].replace(' ', 'T').replace(/(\.\d{3})\d+/, '$1')); if (isNaN(t)) continue;
+    const vu = res.get(id); if (!vu || t > vu.t) res.set(id, { t, etat: c[iEtat], occ: c[iOcc] });
+  }
+  return res;
+}
+/* Résumé d'une station : null si rien n'est publié pour elle. */
+function etatStation(b, direct) {
+  const l = (b.pdc || []).map(id => direct.get(id)).filter(Boolean);
+  if (!l.length) return null;
+  const n = f => l.filter(f).length;
+  const hs = n(x => x.etat === 'hors_service'), marche = x => x.etat === 'en_service';
+  const r = { total: b.pdc.length, hs, libres: n(x => marche(x) && x.occ === 'libre'), occupes: n(x => marche(x) && /^(occupe|reserve)$/.test(x.occ)),
+    maj: Math.max(...l.map(x => x.t)) };
+  r.inconnus = r.total - hs - r.libres - r.occupes;
+  r.enPanne = hs === r.total;
+  return r;
+}
+
 root.Moteur = { VEHICULES, TYPES, OPERATEURS, ARRET_FIXE, distance, consommation, typeRoute, lireTrajet, echantillon,
-  pointAu, indiceAu, interp, profil, projeter, tempsCharge, besoin, simuler, planAuto, kilowatts, lireBornes };
+  pointAu, indiceAu, interp, profil, projeter, tempsCharge, besoin, simuler, planAuto, kilowatts, lireBornes, lireStations, lireDirect, etatStation };
 if (typeof module !== 'undefined') module.exports = root.Moteur;
 })(typeof window !== 'undefined' ? window : globalThis);

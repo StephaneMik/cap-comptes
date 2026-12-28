@@ -34,9 +34,10 @@
       </div>
     </details>
     <details open><summary>Bornes</summary>
+      <p class="note">Touche un réseau pour changer son rôle : <b>★ préféré</b>, <b>+ en appoint</b> (retenu s’il fait gagner plus de 15 min ou si aucun préféré ne convient) ou ignoré.</p>
       <div id="operateurs" class="puces"></div>
       <div class="grille">
-        <label>Puissance minimale <select id="kwMin"><option value="50">50 kW</option><option value="100">100 kW</option><option value="150">150 kW</option><option value="250">250 kW</option></select></label>
+        <label>Puissance de charge souhaitée <select id="kwMin"><option value="50">50 kW et plus</option><option value="100">100 kW et plus</option><option value="150">150 kW et plus</option><option value="200">200 kW et plus</option><option value="250">250 kW et plus</option><option value="300">300 kW et plus</option><option value="400">400 kW et plus</option></select></label>
         <label>Distance maximale de la route <select id="rayon"><option value="2">2 km</option><option value="5">5 km</option><option value="10">10 km</option><option value="20">20 km</option></select></label>
       </div>
     </details>
@@ -60,6 +61,7 @@
     <div class="ligne"><button type="button" id="auto" class="principal">Proposer les arrêts</button><button type="button" id="vider">Tout décocher</button></div>
     <div class="ligne"><a id="gmaps" class="bouton" target="_blank" rel="noopener">Ouvrir dans Google Maps</a><button type="button" id="partager">Envoyer à mon autre appareil</button></div>
     <h2>Bornes sur le trajet</h2>
+    <div class="direct"><span id="direct" role="status"></span><button type="button" id="actualiser">Actualiser l’état</button></div>
     <div id="bornes"></div>
     <p class="note" id="sources"></p>
   </section>

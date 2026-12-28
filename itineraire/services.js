@@ -74,17 +74,34 @@ async function altitudes(ech) {
   } catch { return null; }
 }
 
-/* Bornes des opérateurs voulus dans le rectangle du trajet, gardées 7 jours sur l'appareil. */
+/* France : liste issue de la base nationale, livrée avec l'application. */
+let liste = null;
+async function bornesFrance() {
+  if (!liste) liste = await json('bornes-france.json', {}, 30000);
+  return liste;
+}
+
+/* État en direct de toute la France (environ 2 Mo), réutilisé pendant `age` ms. */
+const DIRECT = 'https://proxy.transport.data.gouv.fr/resource/consolidation-nationale-irve-dynamique';
+let flux = null;
+async function direct(voulus, age) {
+  if (!flux || Date.now() - flux.lu > age) {
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 40000);
+    try {
+      const r = await fetch(DIRECT, { signal: ctl.signal, cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      flux = { lu: Date.now(), csv: await r.text() };
+    } finally { clearTimeout(t); }
+  }
+  return { lu: flux.lu, points: M.lireDirect(flux.csv, voulus) };
+}
+
+/* Hors de France : OpenStreetMap, sans état en direct. */
 const memo = new Map();
-async function bornes(bbox, ids) {
-  const [o, s, e, n] = [Math.floor(bbox[0] * 2) / 2, Math.floor(bbox[1] * 2) / 2, Math.ceil(bbox[2] * 2) / 2, Math.ceil(bbox[3] * 2) / 2];
-  const cle = [o, s, e, n, [...ids].sort().join('+')].join('_');
+async function bornesOSM(bbox, ids) {
+  const [o, s, e, n] = bbox.map((v, i) => (i < 2 ? Math.floor : Math.ceil)(v * 2) / 2);
+  const cle = [o, s, e, n, ...ids].join('_');
   if (memo.has(cle)) return memo.get(cle);
-  const STOCK = 'itineraire-bornes';
-  try {
-    const x = JSON.parse(localStorage.getItem(STOCK));
-    if (x && x.cle === cle && Date.now() - x.date < 7 * 864e5) return x.bornes;
-  } catch { /* cache illisible : on redemande */ }
   // Même filtre que le tri fin de lireBornes, dans la syntaxe d'Overpass.
   const mots = M.OPERATEURS.filter(x => ids.includes(x.id)).map(x => x.re.source.replace(/\\b/g, '').replace(/\\s/g, ' ')).join('|');
   const q = `[out:json][timeout:60][bbox:${s},${o},${n},${e}];nwr[amenity=charging_station][~"^(operator|network|brand|name)$"~"${mots}",i];out center tags;`;
@@ -94,7 +111,6 @@ async function bornes(bbox, ids) {
     return M.lireBornes(r.elements, ids);
   });
   memo.set(cle, res);
-  try { localStorage.setItem(STOCK, JSON.stringify({ cle, date: Date.now(), bornes: res })); } catch { /* stockage plein */ }
   return res;
 }
 
@@ -123,5 +139,5 @@ async function detours(tr, liste, suivi) {
     await pause(1000);
   }
 }
-return { chercher, itineraires, altitudes, bornes, detours };
+return { chercher, itineraires, altitudes, bornesFrance, bornesOSM, direct, detours };
 })();
