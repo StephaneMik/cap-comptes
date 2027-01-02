@@ -114,7 +114,7 @@ function openDialog(html, cls = '') {
 }
 
 /* ================= Constantes ================= */
-const APP_VERSION = '25';
+const APP_VERSION = '26';
 const ACC_TYPES = { courant: 'Compte courant', epargne: 'Épargne', carte: 'Carte de crédit', especes: 'Espèces', autre: 'Autre' };
 const FREQS = { week: 'Hebdomadaire', '2week': 'Toutes les 2 semaines', month: 'Mensuelle', '2month': 'Tous les 2 mois', quarter: 'Trimestrielle', semester: 'Semestrielle', year: 'Annuelle' };
 const FREQ_MONTHS = { month: 1, '2month': 2, quarter: 3, semester: 6, year: 12 };
@@ -1891,7 +1891,7 @@ function deleteCategoryDialog(c, u) {
 
 /* ================= Aide : comment ça marche ================= */
 function viewHelp(m) {
-  const lb = D.settings.lastBackup;
+  const lb = lastBackupAt(), lbKind = lb && lb === (typeof AutoSave !== 'undefined' && AutoSave.last) ? ' (automatique)' : lb ? ' (téléchargée)' : '';
   m.innerHTML = `<div class="page help">
     <div><h2>Comment ça marche ?</h2>
       <p class="lead">Cap Comptes fonctionne comme Money : <b>l’application et tes données sont chez toi</b>, sur ton PC et sur ton téléphone. Deux services gratuits l’accompagnent : <b>GitHub</b> livre l’application, <b>Dropbox</b> transporte une copie <b>chiffrée</b> de tes comptes d’un appareil à l’autre.</p></div>
@@ -1935,7 +1935,7 @@ function viewHelp(m) {
       </dl></div>
 
     <div class="card"><h3>Sur cet appareil, maintenant</h3>
-      <p class="small">Synchronisation : <b>${Sync.ready ? 'active' : 'non activée'}</b> · Dernière sauvegarde : <b>${lb ? new Date(lb).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : 'jamais'}</b> · Stockage : <b id="help-persist">…</b><br>
+      <p class="small">Synchronisation : <b>${Sync.ready ? 'active' : 'non activée'}</b> · Dernière sauvegarde : <b>${lb ? new Date(lb).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : 'jamais'}</b>${lbKind} · Stockage : <b id="help-persist">…</b><br>
       ${D.accounts.length} comptes, ${D.transactions.length} opérations · Version ${APP_VERSION} de l’application</p>
       <a class="btn" href="#/outils">Ouvrir « Import et sauvegarde »</a></div>
   </div>`;
@@ -1961,7 +1961,7 @@ function viewTools(m) {
     <div class="card"><h3>Sauvegarde</h3>
       <p class="small">Tes données sont enregistrées uniquement sur cet appareil. Télécharge régulièrement une sauvegarde et range-la en lieu sûr (clé USB, OneDrive…).</p>
       <p class="small ${Sync.canEncryptBackup() ? '' : 'neg'}">${Sync.canEncryptBackup() ? '🔒 Les sauvegardes sont <b>chiffrées</b> avec ton mot de passe de synchronisation : il sera demandé pour les restaurer sur un autre appareil.' : 'Les sauvegardes ne sont <b>pas chiffrées</b> : configure la synchronisation pour qu’elles le soient.'}</p>
-      <p class="small muted">Dernière sauvegarde : ${lb ? new Date(lb).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : 'jamais'}</p>
+      <p class="small muted">Dernière sauvegarde téléchargée : ${lb ? new Date(lb).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : 'jamais'}</p>
       <div class="row-btns"><button class="primary" data-a="backup">Télécharger une sauvegarde</button>
       <label class="btn">Restaurer une sauvegarde…<input type="file" id="restore-file" accept=".json,.ccx,application/json" hidden></label></div></div>
     <div class="card"><h3>Exporter un compte (Excel / CSV)</h3>
