@@ -622,3 +622,15 @@ table.reg tbody tr.sel td { background: transparent; }
 .unrec-tot b { color: var(--ink); font-variant-numeric: tabular-nums; }
 .unrec-tot b.neg { color: var(--red); }
 .reg-tools { align-items: flex-end; }
+
+/* v25 : code d'accès */
+body.locked > *:not(#lock-screen):not(script) { visibility: hidden !important; }
+#lock-screen { position: fixed; inset: 0; z-index: 1000; background: var(--bg); display: flex; align-items: center; justify-content: center; padding: 20px; }
+.lock-box { background: #fff; border: 1px solid var(--line); border-radius: 18px; padding: 28px 28px 20px; width: min(360px, 100%); display: flex; flex-direction: column; align-items: stretch; gap: 10px; text-align: center; box-shadow: 0 10px 40px -20px rgba(23,48,47,.5); }
+.lock-box h2 { margin: 0; color: var(--ink); }
+.lock-box p { margin: 0; }
+.lock-logo { width: 56px; height: 56px; margin: 0 auto; }
+.lock-box input { font-size: 24px; text-align: center; letter-spacing: .4em; height: 52px; }
+.lock-msg { color: var(--red); min-height: 1.2em; font-size: 14px; }
+.lock-box .linkish { background: none; border: none; color: var(--blue); text-decoration: underline; font-size: 14px; }
+#pin-after { height: auto; padding: 2px 6px; }

@@ -5,7 +5,8 @@
 const AutoSave = (() => {
   const OK = typeof window.showDirectoryPicker === 'function';
   const KEEP = 30;
-  const PATTERN = /^cap-comptes-auto-\d{4}-\d\d-\d\d\.json$/;
+  const PATTERN = /^cap-comptes-auto-\d{4}-\d\d-\d\d\.(json|ccx)$/;
+  const PLAIN = /^cap-comptes-auto-\d{4}-\d\d-\d\d\.json$/;
   let st = {};
   let timer = null, busy = false, again = false, needPerm = false;
 
@@ -25,15 +26,17 @@ const AutoSave = (() => {
     busy = true;
     try {
       if (!(await perm(false))) return;
-      const name = `cap-comptes-auto-${todayISO()}.json`;
       const savedFor = D.updatedAt;
+      const b = await backupPayload();
+      const name = `cap-comptes-auto-${todayISO()}.${b.ext}`;
       const fh = await st.dir.getFileHandle(name, { create: true });
       const w = await fh.createWritable();
-      await w.write(JSON.stringify(D));
+      await w.write(b.text);
       await w.close();
+      st.enc = b.enc;
       st.last = new Date().toISOString(); st.savedFor = savedFor; st.file = name; st.err = '';
       await IDB.set('autosave', st);
-      prune();
+      await prune();
     } catch (e) {
       st.err = e.message || String(e);
     } finally {
@@ -46,7 +49,8 @@ const AutoSave = (() => {
     try {
       const names = [];
       for await (const [n, h] of st.dir.entries()) if (h.kind === 'file' && PATTERN.test(n)) names.push(n);
-      names.sort();
+      names.sort((x, y) => x.slice(17, 27).localeCompare(y.slice(17, 27)) || x.localeCompare(y));
+      st.plain = names.filter(n => PLAIN.test(n)).length;
       for (const n of names.slice(0, Math.max(0, names.length - KEEP))) await st.dir.removeEntry(n);
     } catch (e) { /* sans gravité */ }
   }
@@ -74,6 +78,17 @@ const AutoSave = (() => {
     paint(); if (location.hash.startsWith('#/outils')) render();
   }
 
+  /** Supprime les anciennes sauvegardes automatiques non chiffrées (.json) du dossier. */
+  async function purgePlain() {
+    const names = [];
+    for await (const [n, h] of st.dir.entries()) if (h.kind === 'file' && PLAIN.test(n)) names.push(n);
+    if (!names.length) return;
+    if (!confirm(`Supprimer ${names.length} ancienne(s) sauvegarde(s) automatique(s) NON chiffrée(s) (.json) du dossier ?\nLes sauvegardes chiffrées (.ccx) sont conservées.`)) return;
+    for (const n of names) await st.dir.removeEntry(n);
+    st.plain = 0; await IDB.set('autosave', st);
+    toast(`${names.length} fichier(s) non chiffré(s) supprimé(s).`); render();
+  }
+
   async function off() {
     st = {}; needPerm = false;
     await IDB.set('autosave', null);
@@ -92,7 +107,9 @@ const AutoSave = (() => {
         : st.err ? 'Dernière tentative échouée : ' + esc(st.err)
         : st.last ? `Dernière sauvegarde automatique : ${fmt(st.last)} (${esc(st.file)})` : 'Pas encore de sauvegarde.'}</p>
       <div class="row-btns">${needPerm ? '<button class="primary" data-as="allow">Autoriser l’accès</button>' : '<button data-as="now">Sauvegarder maintenant</button>'}
-      <button data-as="choose">Changer de dossier…</button><button class="danger" data-as="off">Désactiver</button></div></div>`;
+      <button data-as="choose">Changer de dossier…</button><button class="danger" data-as="off">Désactiver</button></div>
+      <p class="small ${st.enc === false ? 'neg' : 'muted'}">${st.enc === false ? 'Ces sauvegardes ne sont pas chiffrées : configure la synchronisation pour qu’elles le soient.' : '🔒 Fichiers chiffrés (.ccx) avec ton mot de passe de synchronisation.'}</p>
+      ${st.plain && st.enc ? `<p class="small">Il reste ${st.plain} ancienne(s) sauvegarde(s) non chiffrée(s) (.json). <button class="small-btn danger" data-as="purge">Les supprimer</button></p>` : ''}</div>`;
   }
 
   function onCardClick(e) {
@@ -103,6 +120,7 @@ const AutoSave = (() => {
     if (a === 'allow') allow();
     if (a === 'now') save(true).then(() => { toast(st.err ? 'Sauvegarde impossible : ' + st.err : 'Sauvegarde enregistrée dans le dossier.'); render(); });
     if (a === 'off') off();
+    if (a === 'purge') purgePlain();
     return true;
   }
 

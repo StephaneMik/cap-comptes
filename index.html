@@ -2,13 +2,16 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
+<!-- Sécurité : le programme ne peut charger que ses propres fichiers et ne peut échanger qu'avec Dropbox -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://api.dropboxapi.com https://content.dropboxapi.com; worker-src 'self'; manifest-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Cap Comptes</title>
 <meta name="theme-color" content="#F7F5F0">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="styles.css?v=24">
+<link rel="stylesheet" href="styles.css?v=25">
 </head>
 <body>
 <header class="topbar">
@@ -39,9 +42,10 @@
 <main id="main"></main>
 <datalist id="dl-payees"></datalist>
 <datalist id="dl-cats"></datalist>
-<script src="qif.js?v=24"></script>
-<script src="sync.js?v=24"></script>
-<script src="autosave.js?v=24"></script>
-<script src="app.js?v=24"></script>
+<script src="qif.js?v=25"></script>
+<script src="sync.js?v=25"></script>
+<script src="autosave.js?v=25"></script>
+<script src="lock.js?v=25"></script>
+<script src="app.js?v=25"></script>
 </body>
 </html>

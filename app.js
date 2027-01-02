@@ -114,7 +114,7 @@ function openDialog(html, cls = '') {
 }
 
 /* ================= Constantes ================= */
-const APP_VERSION = '24';
+const APP_VERSION = '25';
 const ACC_TYPES = { courant: 'Compte courant', epargne: 'Épargne', carte: 'Carte de crédit', especes: 'Espèces', autre: 'Autre' };
 const FREQS = { week: 'Hebdomadaire', '2week': 'Toutes les 2 semaines', month: 'Mensuelle', '2month': 'Tous les 2 mois', quarter: 'Trimestrielle', semester: 'Semestrielle', year: 'Annuelle' };
 const FREQ_MONTHS = { month: 1, '2month': 2, quarter: 3, semester: 6, year: 12 };
@@ -1910,7 +1910,7 @@ function viewHelp(m) {
         <tr><td data-l="Endroit"><b>Ton PC</b> (dans le navigateur, rattaché à l’adresse de l’application)</td><td data-l="Contenu">Tous tes comptes et opérations</td><td data-l="Lisible par">Toute personne qui utilise ta session Windows</td></tr>
         <tr><td data-l="Endroit"><b>Ton téléphone</b> (idem)</td><td data-l="Contenu">Une copie identique, tenue à jour par la synchronisation</td><td data-l="Lisible par">Toute personne qui a ton téléphone déverrouillé</td></tr>
         <tr><td data-l="Endroit"><b>Dropbox</b> (dossier « Applications »)</td><td data-l="Contenu">Un seul fichier <code>cap-comptes.ccx</code>, chiffré</td><td data-l="Lisible par">Personne sans ton mot de passe de synchronisation, ni Dropbox, ni GitHub, ni Claude</td></tr>
-        <tr><td data-l="Endroit"><b>Tes sauvegardes</b> (fichiers <code>cap-comptes-sauvegarde-….json</code>, et <code>cap-comptes-auto-….json</code> dans le dossier de sauvegarde automatique du PC)</td><td data-l="Contenu">Une copie complète à une date donnée</td><td data-l="Lisible par">Quiconque a le fichier (il n’est <b>pas</b> chiffré) : range-le en lieu sûr</td></tr>
+        <tr><td data-l="Endroit"><b>Tes sauvegardes</b> (fichiers <code>cap-comptes-sauvegarde-…</code>, et <code>cap-comptes-auto-…</code> dans le dossier de sauvegarde automatique du PC)</td><td data-l="Contenu">Une copie complète à une date donnée</td><td data-l="Lisible par">Personne sans ton mot de passe de synchronisation : les fichiers <code>.ccx</code> sont <b>chiffrés</b> (les anciens <code>.json</code> ne l’étaient pas)</td></tr>
         <tr><td data-l="Endroit"><b>GitHub</b></td><td data-l="Contenu">Uniquement le programme (le même pour tout le monde)</td><td data-l="Lisible par">Tout le monde, mais il ne contient <b>rien</b> de personnel</td></tr>
       </tbody></table></div>
 
@@ -1949,6 +1949,7 @@ function viewTools(m) {
   m.innerHTML = `<div class="page">
     ${Sync.cardHTML()}
     ${AutoSave.cardHTML()}
+    ${Lock.cardHTML()}
     <div class="card"><h3>Importer depuis Microsoft Money (QIF)</h3>
       <p class="small">Dans Money 2005 : <b>Fichier → Exporter</b>, choisis le format <b>QIF</b>, puis exporte chaque compte. Sélectionne ensuite ici un ou plusieurs fichiers.</p>
       <p class="small muted">Les virements entre comptes sont reliés automatiquement. Une opération déjà présente n’est pas importée deux fois.</p>
@@ -1959,9 +1960,10 @@ function viewTools(m) {
       <button class="danger" data-a="undo-import">Annuler le dernier import</button></div>
     <div class="card"><h3>Sauvegarde</h3>
       <p class="small">Tes données sont enregistrées uniquement sur cet appareil. Télécharge régulièrement une sauvegarde et range-la en lieu sûr (clé USB, OneDrive…).</p>
+      <p class="small ${Sync.canEncryptBackup() ? '' : 'neg'}">${Sync.canEncryptBackup() ? '🔒 Les sauvegardes sont <b>chiffrées</b> avec ton mot de passe de synchronisation : il sera demandé pour les restaurer sur un autre appareil.' : 'Les sauvegardes ne sont <b>pas chiffrées</b> : configure la synchronisation pour qu’elles le soient.'}</p>
       <p class="small muted">Dernière sauvegarde : ${lb ? new Date(lb).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : 'jamais'}</p>
       <div class="row-btns"><button class="primary" data-a="backup">Télécharger une sauvegarde</button>
-      <label class="btn">Restaurer une sauvegarde…<input type="file" id="restore-file" accept=".json,application/json" hidden></label></div></div>
+      <label class="btn">Restaurer une sauvegarde…<input type="file" id="restore-file" accept=".json,.ccx,application/json" hidden></label></div></div>
     <div class="card"><h3>Exporter un compte (Excel / CSV)</h3>
       <div class="row-btns"><select id="csv-acc">${D.accounts.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select><button data-a="csv" ${D.accounts.length ? '' : 'disabled'}>Exporter</button></div></div>
     <div class="card"><h3>Informations</h3>
@@ -1981,9 +1983,11 @@ function viewTools(m) {
   });
   $('#qif-file').onchange = e => prepareImport([...e.target.files]);
   $('#restore-file').onchange = e => restoreBackup(e.target.files[0]);
+  Lock.bindCard();
   m.onclick = e => {
     if (Sync.onCardClick(e)) return;
     if (AutoSave.onCardClick(e)) return;
+    if (Lock.onCardClick(e)) return;
     const b = e.target.closest('[data-a]');
     if (!b) return;
     if (b.dataset.a === 'backup') exportBackup();
@@ -2010,19 +2014,41 @@ function lastBackupAt() {
   return !a ? b : !b ? a : (a > b ? a : b);
 }
 
-function exportBackup() {
+/** Contenu d'un fichier de sauvegarde : chiffré avec le mot de passe de synchronisation si possible. */
+async function backupPayload() {
+  const enc = await Sync.backupEncrypt(D);
+  return enc ? { text: enc, ext: 'ccx', enc: true } : { text: JSON.stringify(D), ext: 'json', enc: false };
+}
+async function exportBackup() {
   D.settings.lastBackup = new Date().toISOString();
   persist();
   const n = new Date(), hm = `${String(n.getHours()).padStart(2, '0')}h${String(n.getMinutes()).padStart(2, '0')}`;
-  download(`cap-comptes-sauvegarde-${todayISO()}_${hm}.json`, JSON.stringify(D), 'application/json');
-  toast('Sauvegarde téléchargée.');
+  const b = await backupPayload();
+  download(`cap-comptes-sauvegarde-${todayISO()}_${hm}.${b.ext}`, b.text, 'application/octet-stream');
+  toast(b.enc ? 'Sauvegarde chiffrée téléchargée.' : 'Sauvegarde téléchargée (non chiffrée : la synchronisation n’est pas configurée sur cet appareil).');
   render();
+}
+function askBackupPw(err) {
+  return new Promise(resolve => {
+    const d = openDialog(`<form method="dialog" class="dlg-form"><h3>Sauvegarde chiffrée</h3>
+      <p class="small">Cette sauvegarde est protégée par le <b>mot de passe de synchronisation</b> en vigueur au moment où elle a été faite.</p>
+      <label>Mot de passe<input type="password" name="pw" autocomplete="current-password" required autofocus></label>
+      <p class="ef-msg">${esc(err || '')}</p>
+      <div class="dlg-actions"><span class="spacer"></span><button type="button" data-close>Annuler</button><button type="submit" class="primary">Déchiffrer</button></div></form>`);
+    let v = null;
+    $('form', d).onsubmit = () => { v = $('form', d).pw.value; };
+    d.addEventListener('close', () => resolve(v));
+  });
 }
 
 async function restoreBackup(file) {
   if (!file) return;
   try {
-    const data = JSON.parse(await file.text());
+    let data = JSON.parse(await file.text());
+    if (Sync.isEncrypted(data)) {
+      data = await Sync.backupDecrypt(data, askBackupPw);
+      if (!data) return;
+    }
     if (data.app !== 'cap-comptes' || !Array.isArray(data.transactions)) throw new Error('Ce fichier n’est pas une sauvegarde Cap Comptes.');
     if (!confirm(`Remplacer les données actuelles par cette sauvegarde (${data.accounts.length} comptes, ${data.transactions.length} opérations, du ${new Date(data.updatedAt).toLocaleString('fr-FR')}) ?`)) return;
     await IDB.set('avant-restauration', clone(D));
@@ -2271,6 +2297,7 @@ async function start() {
   await loadData();
   const syncFresh = await Sync.init();
   AutoSave.init();
+  await Lock.gate();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   $('#app-version').textContent = APP_VERSION;
   $('#menu-btn').onclick = () => document.body.classList.toggle('nav-open');

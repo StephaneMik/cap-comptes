@@ -383,5 +383,33 @@ const Sync = (() => {
     else syncNow();
   }
 
-  return { init, afterStart, changed, syncNow, cardHTML, onCardClick, get ready() { return ready(); } };
+  /* ---------- sauvegardes chiffrées (même mot de passe que la synchronisation) ---------- */
+  const canEncryptBackup = () => !!(st && st.key && st.salt);
+  /** Sauvegarde chiffrée avec la clé de synchronisation de cet appareil, ou null si la synchronisation n'est pas configurée. */
+  async function backupEncrypt(data) { return canEncryptBackup() ? encrypt(data) : null; }
+  const isEncrypted = obj => !!(obj && obj.app === 'cap-comptes-sync' && obj.data && obj.salt);
+  /** Déchiffre une sauvegarde : avec la clé de l'appareil si elle convient, sinon avec le mot de passe (demandé par askPw). */
+  async function backupDecrypt(obj, askPw) {
+    if (canEncryptBackup() && obj.salt === st.salt) {
+      try { return await decrypt(obj, st.key); } catch (e) { if (e.message !== 'BADPW') throw e; }
+    }
+    let err = '';
+    for (;;) {
+      const pw = await askPw(err);
+      if (pw == null) return null;
+      const key = await deriveKey(pw, unb64(obj.salt), obj.iter);
+      try { return await decrypt(obj, key); }
+      catch (e) { if (e.message !== 'BADPW') throw e; err = 'Mot de passe incorrect.'; }
+    }
+  }
+  /** Vérifie le mot de passe de synchronisation (pour débloquer le code d'accès oublié). */
+  async function checkPassword(pw) {
+    if (!canEncryptBackup()) return false;
+    const probe = await encrypt({ app: 'cap-comptes', transactions: [] });
+    const key = await deriveKey(pw, unb64(st.salt), st.iter);
+    try { await decrypt(JSON.parse(probe), key); return true; } catch (e) { return false; }
+  }
+
+  return { init, afterStart, changed, syncNow, cardHTML, onCardClick, get ready() { return ready(); },
+    canEncryptBackup, backupEncrypt, backupDecrypt, isEncrypted, checkPassword };
 })();
