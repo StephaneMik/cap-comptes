@@ -615,3 +615,10 @@ table.reg tbody tr.sel td { background: transparent; }
 /* v22 : sauvegarde automatique */
 .as-pill { margin-left: 8px; background: #FDECEC; border-color: #E7A9AD; color: #9B1C24; }
 .sync-pill[hidden] + .as-pill { margin-left: auto; }
+
+/* v24 */
+.unrec-box { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.unrec-tot { font-size: 12px; color: var(--muted); white-space: nowrap; line-height: 1.2; }
+.unrec-tot b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.unrec-tot b.neg { color: var(--red); }
+.reg-tools { align-items: flex-end; }

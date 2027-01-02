@@ -17,6 +17,8 @@ const amtInput = c => (c == null ? '' : (c / 100).toFixed(2).replace('.', ','));
 function parseAmount(input) {
   let s = String(input ?? '').trim().replace(/[\s\u00a0\u202f€]/g, '');
   if (!s) return null;
+  // Petit calcul : 12,50+3,20 · 3*4,99 · (10+5)/3 (+ − × ÷ et parenthèses)
+  if (/[\d)][+\-*/×÷xX]/.test(s)) { const v = calcAmount(s); return v === null ? null : Math.round(v * 100); }
   let neg = false;
   if (/^\(.*\)$/.test(s)) { neg = true; s = s.slice(1, -1); }
   if (s[0] === '-') { neg = !neg; s = s.slice(1); } else if (s[0] === '+') s = s.slice(1);
@@ -31,6 +33,45 @@ function parseAmount(input) {
   const v = Math.round(parseFloat(s) * 100);
   return neg ? -v : v;
 }
+
+/** Évalue une expression (sans eval) ; nombres au format français ou anglais. Renvoie des euros, ou null. */
+function calcAmount(src) {
+  const toks = src.replace(/[×xX]/g, '*').replace(/÷/g, '/').match(/\d[\d.,]*|[+\-*/()]/g);
+  if (!toks || toks.join('') !== src.replace(/[×xX]/g, '*').replace(/÷/g, '/')) return null;
+  let i = 0;
+  const num = t => { const c = parseAmount(t); return c === null ? NaN : c / 100; };
+  function factor() {
+    const t = toks[i++];
+    if (t === '-') return -factor();
+    if (t === '+') return factor();
+    if (t === '(') { const v = expr(); if (toks[i++] !== ')') return NaN; return v; }
+    return t ? num(t) : NaN;
+  }
+  function term() {
+    let v = factor();
+    while (toks[i] === '*' || toks[i] === '/') { const op = toks[i++], r = factor(); v = op === '*' ? v * r : v / r; }
+    return v;
+  }
+  function expr() {
+    let v = term();
+    while (toks[i] === '+' || toks[i] === '-') { const op = toks[i++], r = term(); v = op === '+' ? v + r : v - r; }
+    return v;
+  }
+  const v = expr();
+  return i === toks.length && Number.isFinite(v) ? v : null;
+}
+/** À la sortie d'un champ de montant contenant un calcul, affiche le résultat. */
+document.addEventListener('focusout', e => {
+  const el = e.target;
+  if (!(el instanceof HTMLInputElement) || el.inputMode !== 'decimal') return;
+  const s = el.value.replace(/[\s\u00a0\u202f€]/g, '');
+  if (!/[\d)][+\-*/×÷xX]/.test(s)) return;
+  const c = parseAmount(s);
+  if (c === null) return;
+  el.value = amtInput(c);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+}, true);
 
 const isoOf = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const todayISO = () => isoOf(new Date());
@@ -73,7 +114,7 @@ function openDialog(html, cls = '') {
 }
 
 /* ================= Constantes ================= */
-const APP_VERSION = '23';
+const APP_VERSION = '24';
 const ACC_TYPES = { courant: 'Compte courant', epargne: 'Épargne', carte: 'Carte de crédit', especes: 'Espèces', autre: 'Autre' };
 const FREQS = { week: 'Hebdomadaire', '2week': 'Toutes les 2 semaines', month: 'Mensuelle', '2month': 'Tous les 2 mois', quarter: 'Trimestrielle', semester: 'Semestrielle', year: 'Annuelle' };
 const FREQ_MONTHS = { month: 1, '2month': 2, quarter: 3, semester: 6, year: 12 };
@@ -233,6 +274,11 @@ function txnCatLabel(t) {
 }
 
 /** Libellé d'une ligne de ventilation : catégorie, ou [Compte] pour un virement. */
+/** Info-bulle de la colonne Catégorie : détail de la ventilation. */
+function splitTip(t) {
+  if (!t.splits || t.splits.length < 2) return txnCatLabel(t);
+  return 'Ventilation :\n' + t.splits.map(s => `${splitLabel(s) || '(sans catégorie)'} : ${money(s.amount)}${s.memo ? ' — ' + s.memo : ''}`).join('\n');
+}
 function splitLabel(s) {
   if (s.xfer) { const a = acc(s.xfer); return `[${a ? a.name : '?'}]`; }
   return s.cat ? catPath(s.cat) : '';
@@ -903,7 +949,8 @@ function viewRegister(m, a) {
           <option value="3m">3 derniers mois</option><option value="12m">12 derniers mois</option>
           <option value="year">Année en cours</option><option value="prev">Depuis l’an dernier</option><option value="all">Tout</option>
         </select>
-        <button id="btn-unrec" class="toggle ${UI.unrec ? 'on' : ''}" title="Afficher uniquement les opérations non rapprochées, toutes dates">Non rapprochées</button>
+        <div class="unrec-box"><span id="unrec-tot" class="unrec-tot"></span><button id="btn-unrec" class="toggle ${UI.unrec ? 'on' : ''}" title="Afficher uniquement les opérations non rapprochées, toutes dates">Non rapprochées</button></div>
+        <button id="btn-unrec-csv" title="Exporter la liste des opérations non rapprochées (Excel / CSV)" hidden>Exporter la liste</button>
         <button id="btn-rec" class="primary">Rapprocher…</button>
       </div>
     </div>
@@ -923,6 +970,7 @@ function viewRegister(m, a) {
   $('#reg-search').oninput = e => { clearTimeout(st); st = setTimeout(() => { UI.search = e.target.value; refreshRegister(true); }, 200); };
   $('#btn-rec').onclick = () => startReconcile(a);
   $('#btn-unrec').onclick = e => { UI.unrec = !UI.unrec; e.currentTarget.classList.toggle('on', UI.unrec); refreshRegister(true); };
+  $('#btn-unrec-csv').onclick = () => exportCSV(a, true);
   $('#reg-body').oncontextmenu = e => {
     const tr = e.target.closest('tr[data-id]');
     if (tr) regContextMenu(e, txn(tr.dataset.id));
@@ -1030,10 +1078,10 @@ function refreshRegister(toBottom) {
       <td class="c-num" title="${esc(t.num)}">${esc(t.num)}</td>
       <td class="c-date">${frDate(t.date)}</td>
       <td class="c-payee" title="${esc(t.payee)}">${payeeHTML(t)}${t.memo ? `<div class="memo">${esc(t.memo)}</div>` : ''}</td>
-      <td class="c-cat" title="${esc(txnCatLabel(t))}">${esc(txnCatLabel(t))}</td>
+      <td class="c-cat" title="${esc(splitTip(t))}">${esc(txnCatLabel(t))}</td>
       <td class="c-st"><button type="button" class="st st-${t.status || 'n'}" data-act="status" title="Pointer / dépointer">${stTxt}</button></td>
       <td class="c-deb">${t.amount < 0 ? amt(-t.amount) : ''}</td>
-      <td class="c-cre">${t.amount > 0 ? amt(t.amount) : ''}</td>
+      <td class="c-cre">${t.amount >= 0 ? amt(t.amount) : ''}</td>
       <td class="c-bal ${bal < 0 ? 'neg' : ''}">${amt(bal)}</td>
       <td class="c-memo" title="${esc(t.memo)}">${esc(t.memo)}</td>
       <td class="c-amt ${t.amount < 0 ? 'neg' : 'pos'}">${t.amount > 0 ? '+' : ''}${amt(t.amount)}</td>
@@ -1051,6 +1099,11 @@ function refreshRegister(toBottom) {
   db.hidden = !due.length || !!rec;
   db.innerHTML = `${due.length} opération(s) périodique(s) à saisir. <a href="#/echeancier">Voir l’échéancier</a>`;
   renderRecBar(a);
+  const un = list.filter(t => t.status !== 'R'), unTot = un.reduce((x, t) => x + t.amount, 0);
+  const ut = $('#unrec-tot');
+  ut.innerHTML = un.length ? `<b class="${unTot < 0 ? 'neg' : ''}">${money(unTot)}</b> · ${un.length} op.` : 'Tout est rapproché';
+  ut.title = 'Total des opérations non rapprochées (toutes dates)';
+  $('#btn-unrec-csv').hidden = !UI.unrec || !un.length;
   $('#reg-period').disabled = !!(UI.unrec || rec);
   wrap.scrollTop = toBottom ? wrap.scrollHeight : keep;
 }
@@ -1223,6 +1276,14 @@ function mountEntryForm(container, o) {
     $('.ef-del', f).hidden = !item;
     $('.ef-move', f).hidden = !item || isSched;
     f.classList.toggle('editing', !!item);
+    st.touched = false;
+  }
+  f.addEventListener('input', () => { st.touched = true; });
+  /** Une saisie est en cours et n'est pas enregistrée. */
+  function isDirty() {
+    if (!st.touched) return false;
+    if (st.item) return true;
+    return !!(f.payee.value.trim() || f.amount.value.trim() || f.memo.value.trim() || f.num.value.trim() || (f.cat.value.trim() && !st.splits) || st.splits);
   }
 
   function collect() {
@@ -1296,7 +1357,7 @@ function mountEntryForm(container, o) {
       if (st.kind === 'transfer' && f.payee.value && !accByName(f.payee.value.trim())) f.payee.value = '';
       return;
     }
-    if (b.classList.contains('ef-split')) { splitDialog(f, st, applySplitUI); return; }
+    if (b.classList.contains('ef-split')) { splitDialog(f, st, () => { st.touched = true; applySplitUI(); }); return; }
     if (b.classList.contains('ef-new')) { if (isSched && o.onClose) { o.onClose(); return; } REG.selected = null; $$('#reg-body tr.sel').forEach(x => x.classList.remove('sel')); load(null); focusDate(); return; }
     if (b.classList.contains('ef-close')) { if (o.onClose) o.onClose(); return; }
     if (b.classList.contains('ef-mksched')) {
@@ -1402,13 +1463,14 @@ function mountEntryForm(container, o) {
     const date = f.date.value, num = f.num.value, payee = f.payee.value;
     if (last.transfer && last.transfer.accountId === curAcc()) return;
     load(null, last);
+    st.touched = true;
     f.date.value = date; f.num.value = num; f.payee.value = payee; f.memo.value = '';
     if (st.splits) $('.ef-split', f).focus();
     else if (st.kind !== 'transfer' && !f.cat.disabled) f.cat.select(); else f.amount.select();
   });
 
   load(o.item || null, o.prefill || null);
-  return { load, form: f };
+  return { load, form: f, isDirty, save: () => { f.onsubmit({ preventDefault() {} }); return !isDirty(); } };
 }
 
 /** Date saisie librement (05/12/2026, 5/12, 0512, 05.12.26…) → AAAA-MM-JJ. Sans année : l’année en cours. */
@@ -1502,8 +1564,26 @@ function splitDialog(f, st, after) {
   box.addEventListener('keydown', e => {
     const el = e.target;
     if (el.tagName !== 'INPUT' || el.dataset.fresh !== '1') return;
-    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) { el.value = ''; el.dataset.fresh = ''; }
+    const len = el.value.length, a = el.selectionStart, b = el.selectionEnd;
+    const partial = a !== b && !(a === 0 && b === len);   // l'utilisateur a sélectionné un morceau : on le respecte
+    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) { if (!partial) el.value = ''; el.dataset.fresh = ''; }
     else if (!['Tab', 'Shift', 'Enter', 'Escape'].includes(e.key)) el.dataset.fresh = '';
+  });
+  // Sélection à la souris d'une partie du texte : la frappe ne remplace que cette partie
+  box.addEventListener('mouseup', e => {
+    const el = e.target;
+    if (el.tagName === 'INPUT' && el.selectionStart !== el.selectionEnd && !(el.selectionStart === 0 && el.selectionEnd === el.value.length)) el.dataset.fresh = '';
+  });
+  // Flèches haut / bas dans un montant ou un mémo : montant de la ligne du dessus / du dessous
+  box.addEventListener('keydown', e => {
+    if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || e.altKey || e.ctrlKey) return;
+    const el = e.target;
+    if (el.dataset.f !== 'amount' && el.dataset.f !== 'memo') return;
+    const amts = $$('.split-row input[data-f=amount]', box);
+    const i = +el.closest('.split-row').dataset.i + (e.key === 'ArrowDown' ? 1 : -1);
+    if (i < 0 || i >= amts.length) return;
+    e.preventDefault();
+    amts[i].focus();
   });
   // Tab dans une catégorie : complète avec la première proposition
   box.addEventListener('keydown', e => {
@@ -1953,8 +2033,9 @@ async function restoreBackup(file) {
   } catch (e) { alert('Restauration impossible : ' + e.message); }
 }
 
-function exportCSV(a) {
+function exportCSV(a, onlyUnrec) {
   if (!a) return;
+  if (onlyUnrec) return exportUnrecCSV(a);
   const list = D.transactions.filter(t => t.accountId === a.id).sort(byDate);
   let bal = a.opening || 0;
   const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
@@ -1967,6 +2048,22 @@ function exportCSV(a) {
     lines.push([frDate(t.date), t.num, t.payee, catTxt, t.memo, t.amount < 0 ? n(-t.amount) : '', t.amount > 0 ? n(t.amount) : '', n(bal), t.status === 'R' ? 'R' : t.status === 'c' ? 'P' : ''].map(q).join(';'));
   }
   download(`${a.name.replace(/[^\w\-éèàêç ]/gi, '_')}-${todayISO()}.csv`, '\uFEFF' + lines.join('\r\n'), 'text/csv;charset=utf-8');
+}
+
+/** Liste des opérations non rapprochées d'un compte, avec leur total (pour pointer un relevé de carte, etc.). */
+function exportUnrecCSV(a) {
+  const list = D.transactions.filter(t => t.accountId === a.id && t.status !== 'R').sort(byDate);
+  const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const n = c => (c / 100).toFixed(2).replace('.', ',');
+  const lines = [['Date', 'N°', 'Bénéficiaire', 'Catégorie', 'Mémo', 'Débit', 'Crédit', 'Montant', 'Pointée'].join(';')];
+  let tot = 0;
+  for (const t of list) {
+    tot += t.amount;
+    const catTxt = t.splits && t.splits.length > 1 ? t.splits.map(s => `${splitLabel(s) || '(sans)'} = ${n(s.amount)}`).join(' | ') : txnCatLabel(t);
+    lines.push([frDate(t.date), t.num, t.payee, catTxt, t.memo, t.amount < 0 ? n(-t.amount) : '', t.amount >= 0 ? n(t.amount) : '', n(t.amount), t.status === 'c' ? 'oui' : ''].map(q).join(';'));
+  }
+  lines.push(['', '', `Total (${list.length} opérations)`, '', '', '', '', n(tot), ''].map(q).join(';'));
+  download(`${a.name.replace(/[^\w\-éèàêç ]/gi, '_')}-non-rapprochees-${todayISO()}.csv`, '\uFEFF' + lines.join('\r\n'), 'text/csv;charset=utf-8');
 }
 
 /* ---- Import QIF ---- */
@@ -2137,6 +2234,38 @@ function importSection(sec, target, order, stats, frf, moneyName) {
   }
 }
 
+/* ---- Saisie en cours non enregistrée : on prévient avant de la perdre ---- */
+function entryDirty() { return UI.view === 'register' && REG.form && $('#entry') && REG.form.form.isConnected && REG.form.isDirty(); }
+function unsavedDialog() {
+  return new Promise(resolve => {
+    const d = openDialog(`<div class="dlg-form"><h3>Saisie non enregistrée</h3>
+      <p>L’opération en cours de saisie n’a pas été enregistrée.</p>
+      <div class="dlg-actions"><button type="button" class="danger" data-u="drop">Abandonner la saisie</button><span class="spacer"></span>
+        <button type="button" data-u="keep" autofocus>Continuer la saisie</button><button type="button" class="primary" data-u="save">Enregistrer</button></div></div>`);
+    let r = 'keep';
+    d.addEventListener('click', e => { const b = e.target.closest('[data-u]'); if (b) { r = b.dataset.u; d.close(); } });
+    d.addEventListener('close', () => resolve(r));
+  });
+}
+function guardUnsavedEntry() {
+  document.addEventListener('click', e => {
+    if (!entryDirty()) return;
+    const el = e.target;
+    if (el.closest('#entry') || el.closest('dialog')) return;
+    const row = el.closest('#reg-body tr[data-id]');
+    const hit = el.closest('a[href], .back-btn, .ctx-menu button') || (row && !UI.rec && !el.closest('[data-act=status]') ? row : null);
+    if (!hit) return;
+    e.preventDefault(); e.stopPropagation();
+    unsavedDialog().then(r => {
+      if (r === 'keep') { const x = $('#entry input[name=amount]'); if (x) x.focus(); return; }
+      if (r === 'save' && !REG.form.save()) return;
+      if (r === 'drop') REG.form.load(null);
+      el.click();
+    });
+  }, true);
+  window.addEventListener('beforeunload', e => { if (entryDirty()) { e.preventDefault(); e.returnValue = ''; } });
+}
+
 /* ================= Démarrage ================= */
 async function start() {
   await loadData();
@@ -2151,6 +2280,7 @@ async function start() {
   window.addEventListener('hashchange', e => { UI.prevHash = new URL(e.oldURL).hash || '#/'; route(); });
   document.addEventListener('click', e => { if (!e.target.closest('.ctx-menu')) closeCtxMenu(); });
   window.addEventListener('blur', closeCtxMenu);
+  guardUnsavedEntry();
   route();
   Sync.afterStart(syncFresh);
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
